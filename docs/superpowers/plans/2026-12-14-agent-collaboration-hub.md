@@ -85,7 +85,7 @@ For each development checklist item, add the named failing test first, confirm t
 Files: `docs/compatibility.md`, `tests/fixtures/codex/`, `tests/fixtures/antigravity/`.
 
 - [ ] Record Windows build, tool versions, executable paths, available models and authentication mode. Inspect installed CLI help before selecting flags. The previous inspection found the Antigravity desktop app but no callable `agy`. Arrange the official CLI at implementation time if absent.
-- [ ] In a disposable Git repository with no client material, test a two-turn random-word recall through each CLI. In a separate concurrent session store a different word. Resume both by explicit ID after process exit. Verify no crossover.
+- [x] In a disposable Git repository with no client material, test a two-turn random-word recall through each CLI. In a separate concurrent session store a different word. Resume both by explicit ID after process exit. Verify no crossover.
 - [ ] Capture sanitized success, timeout, cancellation, invalid model, unavailable account and denied-write output. Use simulated fixtures for errors that would require real quota exhaustion or account changes.
 - [ ] Test redirected stdin/stdout with spaces and Unicode in the path. Require a machine-readable final event. Investigate Windows ConPTY only if the installed CLI actually loses output. Do not select a terminal workaround by default.
 - [ ] Verify which desktop and CLI hosts can discover a harmless local MCP tool, distinguish account sign-in from API billing, and check optional credit overage settings. Do not change paid settings automatically.

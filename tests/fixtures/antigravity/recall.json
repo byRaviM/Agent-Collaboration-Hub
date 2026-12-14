@@ -1,0 +1,47 @@
+{
+  "date": "2026-12-14",
+  "kind": "sanitized observations",
+  "cli_version": "1.5.30",
+  "requested_model": "gemini-4-neon-medium",
+  "distinct_ids": true,
+  "turns": [
+    {
+      "session": "A",
+      "operation": "start",
+      "elapsed_seconds": 10.65,
+      "exit_code": 0,
+      "exact_match": true,
+      "status": "SUCCESS",
+      "num_turns": 1
+    },
+    {
+      "session": "B",
+      "operation": "start",
+      "elapsed_seconds": 10.36,
+      "exit_code": 0,
+      "exact_match": true,
+      "status": "SUCCESS",
+      "num_turns": 1
+    },
+    {
+      "session": "A",
+      "operation": "resume",
+      "elapsed_seconds": 17.55,
+      "exit_code": 0,
+      "exact_match": true,
+      "returned_id_matches_start": true,
+      "status": "SUCCESS",
+      "num_turns": 2
+    },
+    {
+      "session": "B",
+      "operation": "resume",
+      "elapsed_seconds": 11.44,
+      "exit_code": 0,
+      "exact_match": true,
+      "returned_id_matches_start": true,
+      "status": "SUCCESS",
+      "num_turns": 2
+    }
+  ]
+}

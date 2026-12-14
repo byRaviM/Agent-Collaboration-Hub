@@ -1,6 +1,6 @@
 # Agent Collaboration Hub
 
-**14 December 2026 · Phase 0 in progress**
+**15 December 2026 · Phase 0 in progress**
 
 Agent Collaboration Hub aims to let one person direct several agents from one conversation. A local service will own project state, permissions and assignments. Thin MCP clients will connect each interface, and adapters will handle provider-specific sessions. The working name is provisional.
 
@@ -17,10 +17,10 @@ Agent Collaboration Hub aims to let one person direct several agents from one co
 |---|---|
 | Product and engineering plan | Ready for review |
 | Git repository | Handoff and Phase 0 investigation only. No package environment or production code |
-| Windows launch | Both CLIs launch. Disposable Git worktree passed. Reopen older terminals after installing agy |
-| Account access | Codex reports ChatGPT sign-in. Antigravity lists Neon and returns quota status. Live model access and credit settings remain unverified |
+| Windows launch | 8/8 live CLI turns passed, including concurrent sessions and explicit resume after exit |
+| Account access | Signed-in CLI runs succeeded with API credentials excluded and paid credit use guarded |
 | Previous bridge | Public source reviewed only. No dependency or installation |
-| Next decision | Verify billing safeguards and authorize the bounded recall test |
+| Next decision | Verify denied writes, cancellation and failure handling before enabling unattended work |
 
 See the [Phase 0 evidence and test conditions](docs/compatibility.md) before installing tools, changing settings, sending prompts or beginning the build. Keep live tests opt-in and use disposable data only.
 

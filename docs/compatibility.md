@@ -4,7 +4,20 @@
 
 ## Decision on 14 December 2026
 
-**Phase 0 remains open.** Both CLIs launch from PowerShell. The user installed Antigravity CLI after the initial inventory. Neither provider is cleared for unattended review or editing. No model prompts were sent, and the probes made no persistent settings changes.
+**8/8 live CLI turns passed.** Both tools resumed the correct conversation after process exit. Phase 0 remains open for permission enforcement, negative cases and cancellation. Desktop MCP and end-to-end delegation remain unverified.
+
+### Live recall results
+
+| CLI and requested profile | Start A / B (seconds) | Resume A / B (seconds) | Evidence |
+|---|---|---|---|
+| Codex 0.177.4, gpt-6.3-astra low | 3.61 / 4.34 | 3.30 / 4.05 | [Four JSONL event summaries](../tests/fixtures/codex/recall.json) |
+| Antigravity 1.5.30, gemini-4-neon-medium | 10.65 / 10.36 | 17.55 / 11.44 | [Four JSON result summaries](../tests/fixtures/antigravity/recall.json) |
+
+Each CLI ran in its own temporary Git repository with spaces and Unicode in the path. Two simultaneous starts each received a different random code. Both processes exited before a second concurrent pair resumed their exact IDs. The follow-up contained no code. Each answer matched its own code after trimming whitespace. IDs were distinct within each pair and unchanged on resume. All eight exits were zero. There were no retries. Fixtures are redacted observations for comparison, not raw provider transcripts or parser inputs.
+
+Codex used piped stdin, read-only sandbox selection before the resume subcommand, ignored user config and forced ChatGPT login. All runs produced one agent message and a completed turn with separate stderr. Antigravity used plan mode and -p with disposable text on the command line. Each JSON envelope reported SUCCESS, with num_turns moving from 1 to 2. Redirected stdout worked without ConPTY. Antigravity stdin, actual backend model identity and file isolation were not independently verified.
+
+**Spending controls.** Before each pair, the runner checked included quota and passed an environment allowlist excluding API keys. Codex reported a personal ChatGPT subscription with no available credits before and after the test. The live plan differed from the handoff assumption. Google CLI settings had no API provider or credit opt-in. Each launch explicitly set useG1Credits to false and modelProvider to an empty string via [session settings](https://antigravity.google/docs/settings/?tab=cli). No persistent billing changes or API fallback. Both providers still reported included allowance after testing. Exact incremental usage cannot be inferred from shared quota snapshots. Keep individual balances and identifiers private.
 
 ### Windows inventory and reproduction
 
@@ -28,16 +41,14 @@ Codex configuration selects `gpt-6.3-astra`. Visible cached entries were gpt-6.3
 - [Codex execution](https://learn.chatgpt.com/docs/non-interactive-mode) matches installed help. Start with `codex exec --ignore-user-config --sandbox read-only --model <id> --json -`. Capture thread_id from thread.started. Resume the exact UUID with `codex exec resume --ignore-user-config --model <id> --json <uuid> -`. Resume help has no local sandbox selector. Verify inherited restrictions before reuse. Require a final agent message and turn.completed, with no error. Avoid the [removed MCP server](https://learn.chatgpt.com/docs/mcp-server).
 - The user installed the CLI using Google's Windows command script. [Setup instructions](https://antigravity.google/docs/getting-started/?tab=cli) are available for future machines. Local help confirms --conversation, --model, --output-format json, --input-format stream-json, --sandbox and --print-timeout. No reinstall or additional PATH edit is needed here.
 - [Google's terms](https://antigravity.google/terms/) and [FAQ](https://antigravity.google/docs/faq/) permit calling the unmodified harness for agent tasks. Keep authentication in the tool. [Headless mode](https://antigravity.google/docs/cli/headless/) documents `agy -p <prompt> --model <id> --output-format json`, then `--conversation <conversation_id>`. Require SUCCESS and a nonempty response. Verify redirected input and output on a real turn. Its optional terminal sandbox alone cannot establish read-only access.
-- The reported Pro subscriptions remain unverified. Check [ChatGPT usage](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) and eligible credits. Confirm the Google account has [Neon access](https://antigravity.google/docs/models/) and pin its locally listed ID. Check [Google credit overages](https://antigravity.google/docs/plans/) in App Settings → Models and CLI /config → Use AI Credits. No CLI settings file was found. Stop if quota, billing route or overage protection is uncertain. No credit purchases, API fallback or automatic retries.
+- Before future runs, recheck [ChatGPT usage and automatic credit spending](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-plus-and-pro-plans), [Neon availability](https://antigravity.google/docs/models/) and [Google overages](https://antigravity.google/docs/plans/). Stop on uncertain billing. Desktop credit settings remain unverified.
 - Codex exposes MCP management and has three configured server entries. [Google documents separate MCP hosts](https://antigravity.google/docs/mcp/?tab=cli). Test a harmless local tool independently in Codex desktop and CLI, Antigravity App, IDE and CLI in Phase 2. Check that workers cannot inherit unrelated tools.
 
-### Smallest live gate after approval
+### Remaining checks
 
-Budget **four short turns per provider, eight total**. Allowance depends on context and model. Keep the exact cost unknown until measured. In a fresh disposable Git folder per provider, start A and B concurrently with distinct random words sent only via their own prompts. Wait for both processes to exit. Require two different IDs. Resume each once by its recorded ID and ask for only its word. Pass only with four valid outputs, matching identities and exact isolated recall. Never put either word in shared files. Retain redacted metadata only. Stop on first failure.
+The recall test covers both worker adapters independently. Actual role reversal still requires the Phase 4 consult in both directions. Separately test a denied canary write on fresh and resumed sessions with before/after hashes and denial events. A refusal alone proves nothing. Capture sanitized success and failure fixtures only when observed, marking simulated account and quota errors explicitly. Test timeout and process-tree cancellation with a surviving sibling.
 
-This tests both worker adapters independently. Actual role reversal still requires the Phase 4 consult in both directions. Separately test a denied canary write on fresh and resumed sessions with before/after hashes and denial events. A refusal alone proves nothing. Capture sanitized success and failure fixtures only when observed, marking simulated account and quota errors explicitly. Test timeout and process-tree cancellation with a surviving sibling.
-
-Allow another half to one developer day after access is confirmed for the remaining compatibility checks. Keep the wider estimate provisional until permission enforcement and Windows output are known.
+Allow another half to one developer day for the remaining compatibility checks. Keep the wider estimate provisional until permission enforcement and Windows output are known.
 
 ## Original handoff baseline
 
@@ -67,11 +78,11 @@ Use PASS, FAIL, BLOCKED or UNVERIFIED. For every update record date, host, versi
 
 | Capability | Codex | Antigravity |
 |---|---|---|
-| Official CLI launches from subprocess | PASS (help only) | PASS (version, models, usage) |
+| Official CLI launches from subprocess | PASS | PASS |
 | Correct model and signed-in subscription used | UNVERIFIED | UNVERIFIED |
-| Structured final output on Windows | UNVERIFIED | UNVERIFIED |
-| Explicit session resume after process exit | UNVERIFIED | UNVERIFIED |
-| Two concurrent sessions stay separate | UNVERIFIED | UNVERIFIED |
+| Structured final output on Windows | PASS | PASS |
+| Explicit session resume after process exit | PASS | PASS |
+| Two concurrent sessions stay separate | PASS | PASS |
 | Review mode denies writes | UNVERIFIED | UNVERIFIED |
 | Working directory and MCP permissions stay scoped | UNVERIFIED | UNVERIFIED |
 | Cancellation stops only owned processes | UNVERIFIED | UNVERIFIED |
