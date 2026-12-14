@@ -4,7 +4,7 @@
 
 ## Decision on 14 December 2026
 
-**Phase 0 remains open.** Codex can launch from PowerShell. Antigravity needs a CLI before we can test it as a worker. Neither provider is cleared for unattended review or editing. No model prompts were sent, no provider settings changed and no dependencies installed during this investigation.
+**Phase 0 remains open.** Both CLIs launch from PowerShell. The user installed Antigravity CLI after the initial inventory. Neither provider is cleared for unattended review or editing. No model prompts were sent, and the probes made no persistent settings changes.
 
 ### Windows inventory and reproduction
 
@@ -14,7 +14,8 @@ Paths use environment placeholders for privacy. Resolve executables again after 
 |---|---|---|
 | Windows version registry and PowerShell version | 26H2 build 26300.10253, PowerShell 7.7.0 | Repeat live tests here with separate stdout and stderr |
 | Get-Command codex, codex --version, codex login status | PASS. Desktop package 26.1209.5187.0, CLI 0.177.4 at `%ProgramFiles%\WindowsApps\OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0\app\resources\codex.exe`. ChatGPT sign-in reported | Same location outside sandbox. Verify actual model and allowance before use |
-| Get-Command agy and file discovery | BLOCKED. No command in either shell or binary at `%LOCALAPPDATA%\agy\bin\agy.exe`, user Programs, user .local bin or checked Google and Antigravity folders | Request CLI installation, then inspect help and model list |
+| Explicit path, Get-AuthenticodeSignature and agy --version | PASS. Google LLC signature valid, CLI 1.5.30 at `%LOCALAPPDATA%\agy\bin\agy.exe`. The real user PATH contains its directory. The old process PATH and sandbox lookup missed it | Reopen the terminal from Start or use the full path. A process-only PATH test resolved agy |
+| agy models and agy usage --json | PASS for discovery. The CLI lists gemini-4-neon-low, gemini-4-neon-medium, gemini-4-neon-high and gemini-4-neon-xhigh. Quota query returned SUCCESS with zero turns | Confirm billing route and overage protection before testing actual model access |
 | Executable product versions under `%LOCALAPPDATA%\Programs` | `Antigravity\Antigravity.exe` 2.40.1.0 and `Antigravity IDE\Antigravity IDE.exe` 2.1.1 | Test discovery separately in each host |
 | python -VV, uv --version and module lookup | `%LOCALAPPDATA%\Programs\Python\Python313\python.exe` reports **3.13.0**, differing from the earlier 3.13.15. Adjacent `Scripts\uv.exe` reports 0.11.24. Neither mcp nor winpty resolves | Choose and pin an interpreter during Phase 1. No ConPTY dependency justified yet |
 | git --version and git worktree add --detach | PASS. `%ProgramFiles%\Git\cmd\git.exe` 2.47.0.windows.1 created a detached worktree from a temporary empty commit under a path containing spaces, ø and 中 | Basic path support only. Parallel editing still needs Phase 6 |
@@ -25,8 +26,8 @@ Codex configuration selects `gpt-6.3-astra`. Visible cached entries were gpt-6.3
 ### Official interfaces and spending checks
 
 - [Codex execution](https://learn.chatgpt.com/docs/non-interactive-mode) matches installed help. Start with `codex exec --ignore-user-config --sandbox read-only --model <id> --json -`. Capture thread_id from thread.started. Resume the exact UUID with `codex exec resume --ignore-user-config --model <id> --json <uuid> -`. Resume help has no local sandbox selector. Verify inherited restrictions before reuse. Require a final agent message and turn.completed, with no error. Avoid the [removed MCP server](https://learn.chatgpt.com/docs/mcp-server).
-- [Google's Windows instructions](https://antigravity.google/docs/getting-started/?tab=cli) link the [PowerShell installer](https://antigravity.google/cli/install.ps1). Inspection only. It stages a download, checks its checksum, copies to the user agy path above and calls the binary's install command. Review setup options and potential PATH changes before proceeding. No desktop reinstall proposed.
-- [Google's terms](https://antigravity.google/terms/) and [FAQ](https://antigravity.google/docs/faq/) permit calling the unmodified harness for agent tasks. Keep authentication in the tool. [Headless mode](https://antigravity.google/docs/cli/headless/) documents `agy -p <prompt> --model <id> --output-format json`, then `--conversation <conversation_id>`. Require SUCCESS and a nonempty response. Check local help and stdin support first. Its optional terminal sandbox alone cannot establish read-only access.
+- The user installed the CLI using Google's Windows command script. [Setup instructions](https://antigravity.google/docs/getting-started/?tab=cli) are available for future machines. Local help confirms --conversation, --model, --output-format json, --input-format stream-json, --sandbox and --print-timeout. No reinstall or additional PATH edit is needed here.
+- [Google's terms](https://antigravity.google/terms/) and [FAQ](https://antigravity.google/docs/faq/) permit calling the unmodified harness for agent tasks. Keep authentication in the tool. [Headless mode](https://antigravity.google/docs/cli/headless/) documents `agy -p <prompt> --model <id> --output-format json`, then `--conversation <conversation_id>`. Require SUCCESS and a nonempty response. Verify redirected input and output on a real turn. Its optional terminal sandbox alone cannot establish read-only access.
 - The reported Pro subscriptions remain unverified. Check [ChatGPT usage](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) and eligible credits. Confirm the Google account has [Neon access](https://antigravity.google/docs/models/) and pin its locally listed ID. Check [Google credit overages](https://antigravity.google/docs/plans/) in App Settings → Models and CLI /config → Use AI Credits. No CLI settings file was found. Stop if quota, billing route or overage protection is uncertain. No credit purchases, API fallback or automatic retries.
 - Codex exposes MCP management and has three configured server entries. [Google documents separate MCP hosts](https://antigravity.google/docs/mcp/?tab=cli). Test a harmless local tool independently in Codex desktop and CLI, Antigravity App, IDE and CLI in Phase 2. Check that workers cannot inherit unrelated tools.
 
@@ -36,7 +37,7 @@ Budget **four short turns per provider, eight total**. Allowance depends on cont
 
 This tests both worker adapters independently. Actual role reversal still requires the Phase 4 consult in both directions. Separately test a denied canary write on fresh and resumed sessions with before/after hashes and denial events. A refusal alone proves nothing. Capture sanitized success and failure fixtures only when observed, marking simulated account and quota errors explicitly. Test timeout and process-tree cancellation with a surviving sibling.
 
-Allow another half to one developer day after installation and access are resolved for the remaining compatibility checks. Keep the wider estimate provisional until permission enforcement and Windows output are known.
+Allow another half to one developer day after access is confirmed for the remaining compatibility checks. Keep the wider estimate provisional until permission enforcement and Windows output are known.
 
 ## Original handoff baseline
 
@@ -66,17 +67,17 @@ Use PASS, FAIL, BLOCKED or UNVERIFIED. For every update record date, host, versi
 
 | Capability | Codex | Antigravity |
 |---|---|---|
-| Official CLI launches from subprocess | PASS (help only) | BLOCKED |
-| Correct model and signed-in subscription used | UNVERIFIED | BLOCKED |
-| Structured final output on Windows | UNVERIFIED | BLOCKED |
-| Explicit session resume after process exit | UNVERIFIED | BLOCKED |
-| Two concurrent sessions stay separate | UNVERIFIED | BLOCKED |
-| Review mode denies writes | UNVERIFIED | BLOCKED |
-| Working directory and MCP permissions stay scoped | UNVERIFIED | BLOCKED |
-| Cancellation stops only owned processes | UNVERIFIED | BLOCKED |
-| CLI MCP client can reach local service | UNVERIFIED | BLOCKED |
+| Official CLI launches from subprocess | PASS (help only) | PASS (version, models, usage) |
+| Correct model and signed-in subscription used | UNVERIFIED | UNVERIFIED |
+| Structured final output on Windows | UNVERIFIED | UNVERIFIED |
+| Explicit session resume after process exit | UNVERIFIED | UNVERIFIED |
+| Two concurrent sessions stay separate | UNVERIFIED | UNVERIFIED |
+| Review mode denies writes | UNVERIFIED | UNVERIFIED |
+| Working directory and MCP permissions stay scoped | UNVERIFIED | UNVERIFIED |
+| Cancellation stops only owned processes | UNVERIFIED | UNVERIFIED |
+| CLI MCP client can reach local service | UNVERIFIED | UNVERIFIED |
 | Desktop MCP client can reach local service | UNVERIFIED | UNVERIFIED |
-| Live lead and worker role reversal | BLOCKED | BLOCKED |
+| Live lead and worker role reversal | UNVERIFIED | UNVERIFIED |
 
 **Do not infer success from a model's self-report.** Verify effects from events, file comparisons, process state and provider settings. A blocked live capability does not prevent offline contract design.
 

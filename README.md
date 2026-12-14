@@ -17,10 +17,10 @@ Agent Collaboration Hub aims to let one person direct several agents from one co
 |---|---|
 | Product and engineering plan | Ready for review |
 | Git repository | Handoff and Phase 0 investigation only. No package environment or production code |
-| Windows launch | Codex CLI help and disposable Git worktree passed. Antigravity app and IDE present, CLI missing |
-| Account access | Codex reports ChatGPT sign-in. Model access, plan limits and credit settings remain unverified |
+| Windows launch | Both CLIs launch. Disposable Git worktree passed. Reopen older terminals after installing agy |
+| Account access | Codex reports ChatGPT sign-in. Antigravity lists Neon and returns quota status. Live model access and credit settings remain unverified |
 | Previous bridge | Public source reviewed only. No dependency or installation |
-| Next decision | Approve the official Antigravity CLI installation and separately authorize the bounded recall test |
+| Next decision | Verify billing safeguards and authorize the bounded recall test |
 
 See the [Phase 0 evidence and test conditions](docs/compatibility.md) before installing tools, changing settings, sending prompts or beginning the build. Keep live tests opt-in and use disposable data only.
 
