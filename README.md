@@ -1,8 +1,8 @@
 # Agent Collaboration Hub
 
-**Project handoff · 14 December 2026 · Planning complete, implementation not started**
+**14 December 2026 · Phase 0 in progress**
 
-Open this folder as its own Codex project. It can become the repository root. No previous chat or presentation project files are needed. The working name is provisional.
+Agent Collaboration Hub aims to let one person direct several agents from one conversation. A local service will own project state, permissions and assignments. Thin MCP clients will connect each interface, and adapters will handle provider-specific sessions. The working name is provisional.
 
 ## Start here
 
@@ -11,22 +11,18 @@ Open this folder as its own Codex project. It can become the repository root. No
 3. Use [Compatibility investigation](docs/compatibility.md) as the first working record. It separates observations from untested assumptions.
 4. Consult [Collaboration scenarios](docs/02-scenarios.md) for end-to-end acceptance tests and [Integration notes](docs/03-integrations.md) for official sources and alternatives.
 
-## Suggested first message for the new project
-
-> Read README.md and all linked planning documents. We are starting the standalone Agent Collaboration Hub. Keep the core independent of any tool, model and project. Begin Phase 0 with read-only checks and record the results in docs/compatibility.md. Reconcile the current installed versions with official documentation. Identify the smallest live test that proves session continuity in both directions. Report blockers, expected subscription use and the next decision before installing anything, changing settings, sending live prompts or starting implementation.
-
 ## Current status
 
 | Item | Status |
 |---|---|
 | Product and engineering plan | Ready for review |
-| Source code, Git repository, package environment | None created in this handoff |
-| Desktop and CLI compatibility | Preliminary inspection only |
-| Live authentication, model access and quota use | Unverified |
+| Git repository | Handoff and Phase 0 investigation only. No package environment or production code |
+| Windows launch | Codex CLI help and disposable Git worktree passed. Antigravity app and IDE present, CLI missing |
+| Account access | Codex reports ChatGPT sign-in. Model access, plan limits and credit settings remain unverified |
 | Previous bridge | Public source reviewed only. No dependency or installation |
-| Next decision | Which capabilities can be verified safely on this machine? |
+| Next decision | Approve the official Antigravity CLI installation and separately authorize the bounded recall test |
 
-This is a documentation package. The future implementation commands in the plan are not setup steps for opening it. The original request authorized planning only. Follow Ravi's instructions in the new project for execution.
+See the [Phase 0 evidence and test conditions](docs/compatibility.md) before installing tools, changing settings, sending prompts or beginning the build. Keep live tests opt-in and use disposable data only.
 
 ## Milestones
 
