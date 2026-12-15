@@ -22,6 +22,7 @@ from hub.contracts import (
     UsageMetrics,
     utc_now,
 )
+from hub.privacy import redact_structure
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
@@ -1042,6 +1043,238 @@ class HubStore:
                 (project_id, run_id),
             ).fetchall()
             return [self._row_to_handover(r) for r in rows]
+
+    def reconcile_after_restart(self) -> dict[str, int]:
+        """Recover authoritative leads and mark orphaned in-flight writes INTERRUPTED."""
+        now = _iso_now()
+        with self._write_tx() as conn:
+            ho_cur = conn.execute(
+                """
+                UPDATE handovers
+                SET status = 'interrupted',
+                    reason = 'interrupted by service restart before commit',
+                    completed_at = ?
+                WHERE status = 'proposed'
+                """,
+                (now,),
+            )
+            unpaused_cur = conn.execute(
+                "UPDATE runs SET paused_for_handover = 0 WHERE paused_for_handover != 0"
+            )
+            att_cur = conn.execute(
+                """
+                UPDATE attempts
+                SET status = ?,
+                    error_category = ?,
+                    error_message = 'interrupted by service restart; not replayed automatically',
+                    finished_at = ?
+                WHERE status = ?
+                """,
+                (
+                    TaskStatus.INTERRUPTED.value,
+                    ErrorCategory.TRANSPORT.value,
+                    now,
+                    TaskStatus.RUNNING.value,
+                ),
+            )
+            asgn_cur = conn.execute(
+                "UPDATE assignments SET status = ? WHERE status = ?",
+                (TaskStatus.INTERRUPTED.value, TaskStatus.RUNNING.value),
+            )
+            return {
+                "interrupted_handovers": ho_cur.rowcount,
+                "unpaused_runs": unpaused_cur.rowcount,
+                "interrupted_attempts": att_cur.rowcount,
+                "interrupted_assignments": asgn_cur.rowcount,
+            }
+
+    def enable_project_provider(
+        self,
+        *,
+        project_id: str,
+        adapter_id: str,
+        recipient_label: str,
+        allowed_context: str,
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        """Explicitly enable or disable a provider for a registered project."""
+        now = _iso_now()
+        with self._write_tx() as conn:
+            proj = conn.execute(
+                "SELECT project_id FROM projects WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+            if proj is None:
+                raise StoreError(f"unregistered project: {project_id!r}")
+            conn.execute(
+                """
+                INSERT INTO project_providers(
+                    project_id, adapter_id, enabled, recipient_label, allowed_context, enabled_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(project_id, adapter_id) DO UPDATE SET
+                    enabled = excluded.enabled,
+                    recipient_label = excluded.recipient_label,
+                    allowed_context = excluded.allowed_context,
+                    enabled_at = excluded.enabled_at
+                """,
+                (
+                    project_id,
+                    adapter_id,
+                    1 if enabled else 0,
+                    recipient_label,
+                    allowed_context,
+                    now if enabled else None,
+                ),
+            )
+        return {
+            "project_id": project_id,
+            "adapter_id": adapter_id,
+            "enabled": enabled,
+            "recipient_label": recipient_label,
+            "allowed_context": allowed_context,
+        }
+
+    def is_project_provider_enabled(self, project_id: str, adapter_id: str) -> bool:
+        """Return True if adapter_id has been explicitly enabled for project_id."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT enabled FROM project_providers
+                WHERE project_id = ? AND adapter_id = ?
+                """,
+                (project_id, adapter_id),
+            ).fetchone()
+            return bool(row and row["enabled"] == 1)
+
+    def set_project_retention(self, project_id: str, *, retention_days: int) -> None:
+        """Persist a positive retention period (in days) for a project."""
+        if retention_days < 1:
+            raise StoreError("retention_days must be >= 1")
+        with self._write_tx() as conn:
+            proj = conn.execute(
+                "SELECT project_id FROM projects WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+            if proj is None:
+                raise StoreError(f"unregistered project: {project_id!r}")
+            conn.execute(
+                """
+                INSERT INTO project_retention(project_id, retention_days, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(project_id) DO UPDATE SET
+                    retention_days = excluded.retention_days,
+                    updated_at = excluded.updated_at
+                """,
+                (project_id, retention_days, _iso_now()),
+            )
+
+    def get_project_retention(self, project_id: str) -> int:
+        """Return configured retention days for a project (default 30)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT retention_days FROM project_retention WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+            return int(row["retention_days"]) if row is not None else 30
+
+    def export_project_data(self, project_id: str) -> dict[str, Any]:
+        """Export redacted project-scoped records for backup or inspection."""
+        proj = self.get_project(project_id)
+        if proj is None:
+            raise StoreError(f"unregistered project: {project_id!r}")
+        with self._lock:
+            runs = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT * FROM runs WHERE project_id = ? ORDER BY created_at, run_id",
+                    (project_id,),
+                ).fetchall()
+            ]
+            decisions = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT * FROM decisions WHERE project_id = ? ORDER BY created_at",
+                    (project_id,),
+                ).fetchall()
+            ]
+            messages = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT * FROM messages WHERE project_id = ? ORDER BY message_id",
+                    (project_id,),
+                ).fetchall()
+            ]
+            artifacts = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT * FROM artifacts WHERE project_id = ? ORDER BY artifact_id",
+                    (project_id,),
+                ).fetchall()
+            ]
+            handovers = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT * FROM handovers WHERE project_id = ? ORDER BY created_at",
+                    (project_id,),
+                ).fetchall()
+            ]
+        bundle = {
+            "project": {
+                "project_id": proj.project_id,
+                "name": proj.name,
+                "canonical_root": proj.canonical_root,
+                "trusted": proj.trusted,
+            },
+            "retention_days": self.get_project_retention(project_id),
+            "runs": runs,
+            "decisions": decisions,
+            "messages": messages,
+            "artifacts": artifacts,
+            "handovers": handovers,
+        }
+        return dict(redact_structure(bundle))
+
+    def preview_project_deletion(self, project_id: str) -> dict[str, Any]:
+        """Preview exact local rows to be deleted with explicit provider-history disclaimer."""
+        if self.get_project(project_id) is None:
+            raise StoreError(f"unregistered project: {project_id!r}")
+        tables = (
+            "runs",
+            "assignments",
+            "attempts",
+            "sessions",
+            "messages",
+            "decisions",
+            "artifacts",
+            "events",
+            "handovers",
+        )
+        counts: dict[str, int] = {}
+        with self._lock:
+            for tbl in tables:
+                row = self._conn.execute(
+                    f"SELECT COUNT(*) AS n FROM {tbl} WHERE project_id = ?",
+                    (project_id,),
+                ).fetchone()
+                counts[tbl] = int(row["n"]) if row else 0
+        return {
+            "project_id": project_id,
+            "counts": counts,
+            "disclaimer": (
+                "Local deletion removes hub database records only and cannot promise "
+                "deletion of provider history retained by external services."
+            ),
+        }
+
+    def delete_project_data(self, project_id: str, *, confirm_project_id: str) -> dict[str, Any]:
+        """Delete all local database records for one project after explicit confirmation."""
+        if confirm_project_id != project_id:
+            raise StoreError("deletion confirmation mismatch; pass exact project_id to confirm")
+        preview = self.preview_project_deletion(project_id)
+        with self._write_tx() as conn:
+            conn.execute("DELETE FROM projects WHERE project_id = ?", (project_id,))
+        return {"deleted": True, **preview}
 
     @staticmethod
     def _row_to_run(row: sqlite3.Row) -> RunRecord:

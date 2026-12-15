@@ -90,6 +90,7 @@ class HubService:
         adapters: dict[str, AgentAdapter] | None = None,
         profiles: list[ModelProfile] | None = None,
         instance_lock: InstanceLock | None = None,
+        require_explicit_providers: bool = False,
     ) -> None:
         self._state_dir = Path(state_dir).resolve()
         self._state_dir.mkdir(parents=True, exist_ok=True)
@@ -99,8 +100,10 @@ class HubService:
         self._worker_tokens: dict[str, ClientPrincipal] = {}
         self._lock = threading.RLock()
         self._instance_lock = instance_lock
+        self._require_explicit_providers = require_explicit_providers
 
         self._store = HubStore(self._state_dir / "hub.sqlite")
+        self._recovery_summary = self._store.reconcile_after_restart()
         self._adapters: dict[str, AgentAdapter] = adapters or {}
         if profiles is None:
             profiles = default_fake_profiles() if "fake" in self._adapters else []
@@ -484,6 +487,13 @@ class HubService:
                 )
             profile_id = str(params["profile_id"])
             profile = self._registry.get(profile_id)
+            if self._require_explicit_providers and not self._store.is_project_provider_enabled(
+                project_id, profile.adapter_id
+            ):
+                raise PolicyError(
+                    f"provider {profile.adapter_id!r} is not enabled for project {project_id!r}; "
+                    "review disclosure and enable explicitly first"
+                )
             adapter = self._adapters.get(profile.adapter_id)
             if adapter is None:
                 raise ConfigError(f"adapter {profile.adapter_id!r} is not loaded")
@@ -746,6 +756,77 @@ class HubService:
                 require_trusted=False,
             )
             return self._handover.attach_view(project_id=project_id, run_id=run_id)
+
+        if method == "preview_provider_disclosure":
+            project_id = str(params["project_id"])
+            proj, _ = self._require_project_and_run(
+                principal,
+                "preview_provider_disclosure",
+                project_id,
+                claimed_role=claimed_role,
+                require_trusted=False,
+            )
+            adapter_id = str(params["adapter_id"])
+            return {
+                "project_id": project_id,
+                "recipient": adapter_id,
+                "workspace": proj.canonical_root,
+                "allowed_context": str(params.get("allowed_context") or "Scoped task context only"),
+                "enabled": self._store.is_project_provider_enabled(project_id, adapter_id),
+            }
+
+        if method == "enable_project_provider":
+            project_id = str(params["project_id"])
+            self._require_project_and_run(
+                principal,
+                "enable_project_provider",
+                project_id,
+                claimed_role=claimed_role,
+                require_trusted=True,
+            )
+            return self._store.enable_project_provider(
+                project_id=project_id,
+                adapter_id=str(params["adapter_id"]),
+                recipient_label=str(params.get("recipient_label") or params["adapter_id"]),
+                allowed_context=str(params.get("allowed_context") or "Scoped task context only"),
+                enabled=bool(params.get("enabled", True)),
+            )
+
+        if method == "export_project_data":
+            project_id = str(params["project_id"])
+            self._require_project_and_run(
+                principal,
+                "export_project_data",
+                project_id,
+                claimed_role=claimed_role,
+                require_trusted=False,
+            )
+            return self._store.export_project_data(project_id)
+
+        if method == "preview_project_deletion":
+            project_id = str(params["project_id"])
+            self._require_project_and_run(
+                principal,
+                "preview_project_deletion",
+                project_id,
+                claimed_role=claimed_role,
+                require_trusted=False,
+            )
+            return self._store.preview_project_deletion(project_id)
+
+        if method == "delete_project_data":
+            project_id = str(params["project_id"])
+            self._require_project_and_run(
+                principal,
+                "delete_project_data",
+                project_id,
+                claimed_role=claimed_role,
+                require_trusted=False,
+            )
+            return self._store.delete_project_data(
+                project_id,
+                confirm_project_id=str(params["confirm_project_id"]),
+            )
 
         if method == "export_report":
             project_id = str(params["project_id"])
@@ -1054,6 +1135,42 @@ class HubClient:
     def attach_run(self, *, project_id: str, run_id: str) -> dict[str, Any]:
         return self.call("attach_run", {"project_id": project_id, "run_id": run_id})
 
+    def preview_provider_disclosure(
+        self,
+        *,
+        project_id: str,
+        adapter_id: str,
+        allowed_context: str = "Scoped task context only",
+    ) -> dict[str, Any]:
+        return self.call(
+            "preview_provider_disclosure",
+            {
+                "project_id": project_id,
+                "adapter_id": adapter_id,
+                "allowed_context": allowed_context,
+            },
+        )
+
+    def enable_project_provider(
+        self,
+        *,
+        project_id: str,
+        adapter_id: str,
+        recipient_label: str,
+        allowed_context: str,
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        return self.call(
+            "enable_project_provider",
+            {
+                "project_id": project_id,
+                "adapter_id": adapter_id,
+                "recipient_label": recipient_label,
+                "allowed_context": allowed_context,
+                "enabled": enabled,
+            },
+        )
+
     def run_discussion(
         self,
         *,
@@ -1199,6 +1316,7 @@ def connect_or_start_service(
     *,
     adapter_factory: Callable[[], dict[str, AgentAdapter]] | None = None,
     profiles: list[ModelProfile] | None = None,
+    require_explicit_providers: bool = False,
 ) -> tuple[HubClient, HubService | None]:
     """Acquire the single-instance lock or connect to the winning HubService."""
     base = Path(state_dir).resolve()
@@ -1206,7 +1324,13 @@ def connect_or_start_service(
     lock = InstanceLock(base / "service.lock")
     if lock.try_acquire():
         adapters = adapter_factory() if adapter_factory else {}
-        svc = HubService(base, adapters=adapters, profiles=profiles, instance_lock=lock)
+        svc = HubService(
+            base,
+            adapters=adapters,
+            profiles=profiles,
+            instance_lock=lock,
+            require_explicit_providers=require_explicit_providers,
+        )
         svc.start()
         client = HubClient(pipe_name=svc.pipe_name, auth_token=svc.auth_token)
         return client, svc
