@@ -403,12 +403,27 @@ class DiscussionEngine:
                     body=lead_res.answer,
                 )
             )
-            next_rev_prompt = (
-                f"Follow-up from lead (`{lead_profile.profile_id}`) in the same review:\n\n"
-                f"{lead_res.answer}\n\n"
-                "Respond concisely using `AGREED:`, `DISSENT:`, `QUESTION:`, or "
-                "`USER_DECISION_NEEDED:`."
-            )
+            if rev_ref is None:
+                prior_summary = "\n".join(
+                    f"- {ex.author} ({ex.role}): {ex.body}" for ex in exchanges
+                )
+                next_rev_prompt = (
+                    f"[Reconstructed summary from prior rounds for `{task_name}` — "
+                    "no native session carried over]\n"
+                    f"Objective: {objective}\n"
+                    f"Prior exchanges:\n{prior_summary}\n\n"
+                    f"Latest follow-up from lead (`{lead_profile.profile_id}`):\n"
+                    f"{lead_res.answer}\n\n"
+                    "Respond concisely using `AGREED:`, `DISSENT:`, `QUESTION:`, or "
+                    "`USER_DECISION_NEEDED:`."
+                )
+            else:
+                next_rev_prompt = (
+                    f"Follow-up from lead (`{lead_profile.profile_id}`) in the same review:\n\n"
+                    f"{lead_res.answer}\n\n"
+                    "Respond concisely using `AGREED:`, `DISSENT:`, `QUESTION:`, or "
+                    "`USER_DECISION_NEEDED:`."
+                )
 
         # Synthesize one final lead recommendation if discussion reached agreement or budget limit
         if stop_reason in (StopReason.AGREED, StopReason.BUDGET_EXHAUSTED):
