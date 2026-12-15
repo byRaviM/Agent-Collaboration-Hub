@@ -85,6 +85,7 @@ async def test_user_mcp_stdio_tools_nonblocking_and_cross_client_cancel(tmp_path
                         "hub_inspect_status",
                         "hub_consult",
                         "hub_discuss",
+                        "hub_adversarial_review",
                         "hub_reply",
                         "hub_delegate",
                         "hub_fetch_results",

@@ -37,6 +37,13 @@ class StopReason(StrEnum):
     FAILED = "failed"
 
 
+class ReviewStyle(StrEnum):
+    """Prompt framing preset for independent review briefs."""
+
+    STANDARD = "standard"
+    ADVERSARIAL = "adversarial"
+
+
 @dataclass(frozen=True, slots=True)
 class DiscussionConfig:
     """Bounds and naming controls for a consultation discussion."""
@@ -45,6 +52,7 @@ class DiscussionConfig:
     turn_timeout_seconds: int = 120
     attempt_prefix: str | None = None
     min_followups: int = 0
+    review_style: ReviewStyle = ReviewStyle.STANDARD
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,11 +73,26 @@ def build_independent_brief(
     objective: str,
     constraints: Sequence[str] = (),
     context_excerpts: Sequence[str] = (),
+    review_style: ReviewStyle | str = ReviewStyle.STANDARD,
 ) -> str:
     """Construct an independent review brief deliberately omitting any lead preference."""
+    style = ReviewStyle(review_style) if not isinstance(review_style, ReviewStyle) else review_style
+    if style == ReviewStyle.ADVERSARIAL:
+        intro = [
+            f"You are performing an independent ADVERSARIAL review for task `{task_name}`.",
+            "Be skeptical and assume flaws exist until proven otherwise. Actively hunt for "
+            "race conditions, silent data loss, security or isolation bypasses, broken "
+            "assumptions, and unhandled edge cases. Do not rubber-stamp agreement without "
+            "concrete evidence.",
+        ]
+    else:
+        intro = [
+            f"You are performing an independent technical review for task `{task_name}`.",
+            "Assess the proposal objectively based only on the stated objective and constraints.",
+        ]
+
     parts = [
-        f"You are performing an independent technical review for task `{task_name}`.",
-        "Assess the proposal objectively based only on the stated objective and constraints.",
+        *intro,
         "",
         f"Objective: {objective}",
     ]
@@ -256,6 +279,7 @@ class DiscussionEngine:
             objective=objective,
             constraints=constraints,
             context_excerpts=context_excerpts,
+            review_style=cfg.review_style,
         )
 
         exchanges: list[ExchangeEntry] = []

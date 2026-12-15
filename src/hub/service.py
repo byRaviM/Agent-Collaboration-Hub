@@ -29,7 +29,7 @@ from hub.contracts import (
     TurnResult,
 )
 from hub.db import HubStore, StoreError
-from hub.discussion import DiscussionConfig
+from hub.discussion import DiscussionConfig, ReviewStyle
 from hub.handover import HandoverManager
 from hub.policy import (
     ClientPrincipal,
@@ -738,6 +738,7 @@ class HubService:
                 turn_timeout_seconds=int(params.get("turn_timeout_seconds", 120)),
                 attempt_prefix=params.get("attempt_prefix"),
                 min_followups=int(params.get("min_followups", 0)),
+                review_style=ReviewStyle(params.get("review_style") or ReviewStyle.STANDARD.value),
             )
             fut = asyncio.run_coroutine_threadsafe(
                 self._scheduler.run_consult_discussion(
@@ -1242,6 +1243,7 @@ class HubClient:
         max_rounds: int = 3,
         attempt_prefix: str | None = None,
         min_followups: int = 0,
+        review_style: str = ReviewStyle.STANDARD.value,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "project_id": project_id,
@@ -1254,6 +1256,7 @@ class HubClient:
             "permission_scope": permission_scope,
             "max_rounds": max_rounds,
             "min_followups": min_followups,
+            "review_style": review_style,
         }
         if lead_preferred_answer is not None:
             payload["lead_preferred_answer"] = lead_preferred_answer

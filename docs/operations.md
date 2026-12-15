@@ -49,8 +49,9 @@ uv run hub projects
 
 Configure each desktop or CLI MCP host to run the thin stdio server (`hub-mcp` / `uv run python -m hub.mcp_server --mode user`). All diagnostic logs go to `stderr`, keeping MCP `stdout` strictly JSON-RPC.
 
-- **User-mode tools:** `hub_list_projects`, `hub_register_project`, `hub_open_run`, `hub_inspect_status`, `hub_consult`, `hub_discuss`, `hub_reply`, `hub_delegate`, `hub_fetch_results`, `hub_read_messages`, `hub_transfer_leadership`, `hub_attach_run`, `hub_cancel_job`, `hub_export_report`.
+- **User-mode tools:** `hub_service_status`, `hub_list_profiles`, `hub_list_projects`, `hub_register_project`, `hub_open_run`, `hub_inspect_status`, `hub_consult`, `hub_discuss`, `hub_adversarial_review`, `hub_reply`, `hub_delegate`, `hub_fetch_results`, `hub_read_messages`, `hub_transfer_leadership`, `hub_attach_run`, `hub_cancel_job`, `hub_export_report`.
 - **Worker-mode tools (scoped child agents only):** `hub_inspect_own_assignment`, `hub_report_progress`, `hub_submit_findings`, `hub_ask_question`. Never pass parent desktop MCP configs to worker subprocesses.
+- **Workflow skill:** Copy [skills/agent-collaboration-hub/SKILL.md](../skills/agent-collaboration-hub/SKILL.md) into `~/.gemini/config/skills/agent-collaboration-hub/SKILL.md` (Antigravity) and `~/.codex/skills/agent-collaboration-hub/SKILL.md` (Codex) for one-line natural review, adversarial challenge, handover, and attach triggers.
 
 ## 4. Cancellation and crash/restart recovery
 

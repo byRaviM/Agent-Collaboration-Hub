@@ -66,6 +66,15 @@ def test_independent_brief_withholds_lead_preferred_answer() -> None:
     # Caller cannot accidentally smuggle lead_preferred_answer into initial brief
     assert "preferred" not in brief.lower()
 
+    adv = build_independent_brief(
+        task_name="race-hunt",
+        objective="Check locking under crash.",
+        review_style="adversarial",
+    )
+    assert "ADVERSARIAL" in adv
+    assert "race conditions" in adv.lower()
+    assert "rubber-stamp" in adv.lower()
+
 
 async def test_discussion_delivers_challenge_and_routes_clarifying_question_on_same_session(
     tmp_path: Path,

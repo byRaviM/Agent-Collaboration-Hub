@@ -217,10 +217,42 @@ def build_mcp_server(
     @server.tool(
         description=(
             "Run a bounded independent review and multi-turn discussion between the run lead "
-            "and a reviewer, returning one consolidated report."
+            "and a reviewer, returning one consolidated report. Set review_style='adversarial' "
+            "for a skeptical challenge hunting race conditions, data loss, and edge cases."
         )
     )
     def hub_discuss(
+        project_id: str,
+        run_id: str,
+        reviewer_profile_id: str,
+        task_name: str,
+        objective: str,
+        constraints: list[str] | None = None,
+        lead_preferred_answer: str | None = None,
+        max_rounds: int = 3,
+        review_style: str = "standard",
+    ) -> str:
+        return _json_text(
+            client.run_discussion(
+                project_id=project_id,
+                run_id=run_id,
+                reviewer_profile_id=reviewer_profile_id,
+                task_name=task_name,
+                objective=objective,
+                constraints=constraints,
+                lead_preferred_answer=lead_preferred_answer,
+                max_rounds=max_rounds,
+                review_style=review_style,
+            )
+        )
+
+    @server.tool(
+        description=(
+            "Run a skeptical adversarial review and multi-turn challenge hunting bugs, "
+            "race conditions, security/isolation bypasses, and flawed assumptions."
+        )
+    )
+    def hub_adversarial_review(
         project_id: str,
         run_id: str,
         reviewer_profile_id: str,
@@ -240,6 +272,7 @@ def build_mcp_server(
                 constraints=constraints,
                 lead_preferred_answer=lead_preferred_answer,
                 max_rounds=max_rounds,
+                review_style="adversarial",
             )
         )
 
