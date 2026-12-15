@@ -97,11 +97,11 @@ Files: `docs/compatibility.md`, `tests/fixtures/codex/`, `tests/fixtures/antigra
 
 Files: package metadata, config, contracts, db, initial migration, base adapter and fake adapter. Tests: `tests/test_profiles.py`, `tests/test_store.py`, `tests/test_adapter_contract.py`.
 
-- [ ] Define a versioned profile schema and reject unknown adapters, duplicate profile IDs, unsupported settings and unresolved model selections. Accept two profiles backed by the same adapter.
-- [ ] Implement a fake provider with successful, slow, failed, interrupted and session-expired responses. Add a variant with no model selection or resume capability.
-- [ ] Create two projects with identical task names. Verify queries, artifacts, session IDs and messages remain separate.
-- [ ] Persist a completed turn and reopen the database. Verify state, event order and an unchanged schema after repeated startup.
-- [ ] Race two dispatches carrying the same idempotency key and verify only one attempt is created.
+- [x] Define a versioned profile schema and reject unknown adapters, duplicate profile IDs, unsupported settings and unresolved model selections. Accept two profiles backed by the same adapter.
+- [x] Implement a fake provider with successful, slow, failed, interrupted and session-expired responses. Add a variant with no model selection or resume capability.
+- [x] Create two projects with identical task names. Verify queries, artifacts, session IDs and messages remain separate.
+- [x] Persist a completed turn and reopen the database. Verify state, event order and an unchanged schema after repeated startup.
+- [x] Race two dispatches carrying the same idempotency key and verify only one attempt is created.
 
 **Gate:** `uv run pytest tests/test_profiles.py tests/test_store.py tests/test_adapter_contract.py -q` passes offline with neither real tool installed.
 
