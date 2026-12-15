@@ -158,12 +158,12 @@ Files: handover, scheduler, policy, MCP server. Tests: `tests/test_handover.py`,
 
 Files: workspaces, scheduler, policy, report. Tests: `tests/test_workspaces.py`, `tests/test_integration.py`, `tests/live/test_parallel.py`.
 
-- [ ] Start with read-only collaboration for unmanaged folders. Enable parallel writes only for explicitly registered Git projects with a known base commit. Never initialize a repository or stash existing work silently.
-- [ ] Assign separate worktrees and branches from the same commit, one writer each. Record allowed paths and flag overlapping ownership before dispatch. Worktrees separate edits but are not a security sandbox.
-- [ ] Validate workspace confinement, restrict external actions and inspect changed paths. Preserve existing user edits. Where confinement cannot be enforced, do not enable unattended writes.
-- [ ] Collect diffs, changed files, test commands, exit codes and limitations from each worker. Apply compatible changes in an isolated integration worktree and rerun combined tests. Flag conflicting changes for resolution.
-- [ ] Demonstrate two tasks actually overlap in time. Compare original checkout content before and after. Keep integration changes available for review without pushing, merging into the user's branch or deleting unreviewed work.
-- [ ] Cancel one writer midway and verify its partial files survive, its sibling completes, and the final report names the incomplete work.
+- [x] Start with read-only collaboration for unmanaged folders. Enable parallel writes only for explicitly registered Git projects with a known base commit. Never initialize a repository or stash existing work silently.
+- [x] Assign separate worktrees and branches from the same commit, one writer each. Record allowed paths and flag overlapping ownership before dispatch. Worktrees separate edits but are not a security sandbox.
+- [x] Validate workspace confinement, restrict external actions and inspect changed paths. Preserve existing user edits. Where confinement cannot be enforced, do not enable unattended writes.
+- [x] Collect diffs, changed files, test commands, exit codes and limitations from each worker. Apply compatible changes in an isolated integration worktree and rerun combined tests. Flag conflicting changes for resolution.
+- [x] Demonstrate two tasks actually overlap in time. Compare original checkout content before and after. Keep integration changes available for review without pushing, merging into the user's branch or deleting unreviewed work.
+- [x] Cancel one writer midway and verify its partial files survive, its sibling completes, and the final report names the incomplete work.
 
 **Gate:** `uv run pytest tests/test_workspaces.py tests/test_integration.py -q` passes with paths containing spaces, dirty user files, a deliberate merge conflict and interrupted work. The original checkout stays unchanged.
 
