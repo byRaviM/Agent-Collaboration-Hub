@@ -72,6 +72,11 @@ class HubScheduler:
         """Return total delegated requests (including retries) counted for a run."""
         return self._request_counts.get((project_id, run_id), 0)
 
+    @property
+    def max_requests_per_run(self) -> int:
+        """Return configured maximum delegated requests per run."""
+        return self._config.max_requests_per_run
+
     def reports_for_run(self, project_id: str, run_id: str) -> tuple[ConsolidatedReport, ...]:
         """Return stored user-facing reports for a run."""
         return tuple(self._reports.get((project_id, run_id), ()))

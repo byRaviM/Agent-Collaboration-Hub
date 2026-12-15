@@ -235,6 +235,38 @@ def build_mcp_server(
             )
         )
 
+    @server.tool(
+        description=(
+            "Transfer run leadership to another validated profile after capturing and "
+            "acknowledging a handover snapshot."
+        )
+    )
+    def hub_transfer_leadership(
+        project_id: str,
+        run_id: str,
+        to_profile_id: str,
+        idempotency_key: str | None = None,
+        constraints: list[str] | None = None,
+    ) -> str:
+        return _json_text(
+            client.transfer_leadership(
+                project_id=project_id,
+                run_id=run_id,
+                to_profile_id=to_profile_id,
+                idempotency_key=idempotency_key,
+                constraints=constraints,
+            )
+        )
+
+    @server.tool(
+        description=(
+            "Attach to an existing project run from another interface and inspect accepted "
+            "decisions, active work, pending questions, and next step without re-running work."
+        )
+    )
+    def hub_attach_run(project_id: str, run_id: str) -> str:
+        return _json_text(client.attach_run(project_id=project_id, run_id=run_id))
+
     @server.tool(description="Export a summary report for a run.")
     def hub_export_report(project_id: str, run_id: str) -> str:
         return _json_text(client.export_report(project_id=project_id, run_id=run_id))

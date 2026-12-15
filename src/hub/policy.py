@@ -27,6 +27,8 @@ USER_OPERATIONS: frozenset[str] = frozenset({
     "read_messages",
     "propose_handover",
     "confirm_handover",
+    "transfer_leadership",
+    "attach_run",
     "cancel_job",
     "export_report",
     "mint_worker_token",

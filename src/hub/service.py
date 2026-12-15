@@ -30,6 +30,7 @@ from hub.contracts import (
 )
 from hub.db import HubStore, StoreError
 from hub.discussion import DiscussionConfig
+from hub.handover import HandoverManager
 from hub.policy import (
     ClientPrincipal,
     PolicyError,
@@ -114,6 +115,12 @@ class HubService:
             daemon=True,
         )
         self._scheduler = HubScheduler(store=self._store, adapters=self._adapters)
+        self._handover = HandoverManager(
+            store=self._store,
+            scheduler=self._scheduler,
+            adapters=self._adapters,
+            profiles={p.profile_id: p for p in self._registry.profiles},
+        )
         self._active_jobs: dict[str, tuple[str, Future[Any]]] = {}
         self._pipe_server = NamedPipeServer(self._pipe_name, self._handle_rpc)
         self._stop_event = threading.Event()
@@ -310,6 +317,14 @@ class HubService:
                     author_role=role,
                     author_profile_id=profile.profile_id,
                 )
+                cur_run = self._store.get_run(project_id, run_id)
+                if cur_run is not None:
+                    self._store.mark_attempt_delivered_once(
+                        project_id=project_id,
+                        attempt_id=attempt_id,
+                        lead_profile_id=cur_run.lead_profile_id,
+                        leadership_generation=cur_run.leadership_generation,
+                    )
             finally:
                 with self._lock:
                     self._active_jobs.pop(attempt_id, None)
@@ -448,7 +463,7 @@ class HubService:
         if method in ("consult", "delegate"):
             project_id = str(params["project_id"])
             run_id = str(params["run_id"])
-            proj, _ = self._require_project_and_run(
+            proj, run = self._require_project_and_run(
                 principal,
                 method,
                 project_id,
@@ -457,6 +472,8 @@ class HubService:
                 provided_generation=params.get("leadership_generation"),
                 require_trusted=True,
             )
+            if run.paused_for_handover:
+                raise PolicyError("run is paused for leadership handover; retry after transfer")
             action_id = params.get("action_id")
             if action_id is not None:
                 self._store.record_action_once(
@@ -685,6 +702,50 @@ class HubService:
                 "report": outcome.report.to_dict(),
                 "markdown": render_report_markdown(outcome.report),
             }
+
+        if method == "transfer_leadership":
+            project_id = str(params["project_id"])
+            run_id = str(params["run_id"])
+            proj, _ = self._require_project_and_run(
+                principal,
+                "transfer_leadership",
+                project_id,
+                run_id,
+                claimed_role=claimed_role,
+                provided_generation=params.get("leadership_generation"),
+                require_trusted=True,
+            )
+            fut = asyncio.run_coroutine_threadsafe(
+                self._handover.transfer_leadership(
+                    project_id=project_id,
+                    run_id=run_id,
+                    to_profile_id=str(params["to_profile_id"]),
+                    workspace_root=proj.canonical_root,
+                    idempotency_key=str(
+                        params.get("idempotency_key") or f"ho-idem-{uuid.uuid4().hex[:8]}"
+                    ),
+                    constraints=tuple(params.get("constraints") or ()),
+                    branch_references=tuple(params.get("branch_references") or ()),
+                    test_results=tuple(params.get("test_results") or ()),
+                    ack_attempt_id=params.get("ack_attempt_id"),
+                    timeout_seconds=int(params.get("timeout_seconds", 90)),
+                ),
+                self._loop,
+            )
+            return fut.result(timeout=float(params.get("timeout_seconds", 90)) + 15.0)
+
+        if method == "attach_run":
+            project_id = str(params["project_id"])
+            run_id = str(params["run_id"])
+            self._require_project_and_run(
+                principal,
+                "attach_run",
+                project_id,
+                run_id,
+                claimed_role=claimed_role,
+                require_trusted=False,
+            )
+            return self._handover.attach_view(project_id=project_id, run_id=run_id)
 
         if method == "export_report":
             project_id = str(params["project_id"])
@@ -958,6 +1019,40 @@ class HubClient:
 
     def export_report(self, *, project_id: str, run_id: str) -> dict[str, Any]:
         return self.call("export_report", {"project_id": project_id, "run_id": run_id})
+
+    def transfer_leadership(
+        self,
+        *,
+        project_id: str,
+        run_id: str,
+        to_profile_id: str,
+        idempotency_key: str | None = None,
+        constraints: list[str] | None = None,
+        branch_references: list[str] | None = None,
+        test_results: list[str] | None = None,
+        ack_attempt_id: str | None = None,
+        leadership_generation: int | None = None,
+        timeout_seconds: int = 90,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "project_id": project_id,
+            "run_id": run_id,
+            "to_profile_id": to_profile_id,
+            "constraints": constraints or [],
+            "branch_references": branch_references or [],
+            "test_results": test_results or [],
+            "timeout_seconds": timeout_seconds,
+        }
+        if idempotency_key is not None:
+            payload["idempotency_key"] = idempotency_key
+        if ack_attempt_id is not None:
+            payload["ack_attempt_id"] = ack_attempt_id
+        if leadership_generation is not None:
+            payload["leadership_generation"] = leadership_generation
+        return self.call("transfer_leadership", payload)
+
+    def attach_run(self, *, project_id: str, run_id: str) -> dict[str, Any]:
+        return self.call("attach_run", {"project_id": project_id, "run_id": run_id})
 
     def run_discussion(
         self,
