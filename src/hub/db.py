@@ -49,6 +49,25 @@ class RunRecord:
     objective: str
     status: str
     created_at: str
+    paused_for_handover: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class HandoverRecord:
+    handover_id: str
+    project_id: str
+    run_id: str
+    from_profile_id: str
+    to_profile_id: str
+    from_generation: int
+    to_generation: int
+    idempotency_key: str
+    status: str
+    snapshot: dict[str, Any]
+    ack_message: str
+    reason: str
+    created_at: str
+    completed_at: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +116,8 @@ class AttemptRecord:
     error_message: str | None
     created_at: str
     finished_at: str | None
+    delivered_to_profile_id: str | None = None
+    delivered_generation: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +208,8 @@ def _row_to_attempt(row: sqlite3.Row) -> AttemptRecord:
         error_message=row["error_message"],
         created_at=row["created_at"],
         finished_at=row["finished_at"],
+        delivered_to_profile_id=row["delivered_to_profile_id"],
+        delivered_generation=row["delivered_generation"],
     )
 
 
@@ -830,6 +853,229 @@ class HubStore:
             created_at=now,
         )
 
+    def set_run_handover_pause(self, project_id: str, run_id: str, *, paused: bool) -> None:
+        """Pause or resume new assignments on a run during a leadership handover."""
+        with self._write_tx() as conn:
+            cur = conn.execute(
+                """
+                UPDATE runs SET paused_for_handover = ?
+                WHERE project_id = ? AND run_id = ?
+                """,
+                (1 if paused else 0, project_id, run_id),
+            )
+            if cur.rowcount == 0:
+                raise StoreError(f"run {run_id!r} not found in project {project_id!r}")
+
+    def create_handover_proposal(
+        self,
+        *,
+        handover_id: str,
+        project_id: str,
+        run_id: str,
+        from_profile_id: str,
+        to_profile_id: str,
+        from_generation: int,
+        idempotency_key: str,
+        snapshot: dict[str, Any],
+    ) -> tuple[HandoverRecord, bool]:
+        """Idempotently record a proposed leadership handover and pause new assignments."""
+        now = _iso_now()
+        with self._write_tx() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM handovers
+                WHERE project_id = ? AND run_id = ? AND idempotency_key = ?
+                """,
+                (project_id, run_id, idempotency_key),
+            ).fetchone()
+            if existing is not None:
+                return self._row_to_handover(existing), False
+
+            run_row = conn.execute(
+                "SELECT lead_profile_id, leadership_generation FROM runs WHERE project_id = ? "
+                "AND run_id = ?",
+                (project_id, run_id),
+            ).fetchone()
+            if run_row is None:
+                raise StoreError(f"run {run_id!r} not found in project {project_id!r}")
+            if int(run_row["leadership_generation"]) != from_generation:
+                raise StoreError(
+                    f"stale leadership generation {from_generation} != "
+                    f"{run_row['leadership_generation']}"
+                )
+
+            conn.execute(
+                "UPDATE runs SET paused_for_handover = 1 WHERE project_id = ? AND run_id = ?",
+                (project_id, run_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO handovers(
+                    handover_id, project_id, run_id, from_profile_id, to_profile_id,
+                    from_generation, to_generation, idempotency_key, status,
+                    snapshot_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?)
+                """,
+                (
+                    handover_id,
+                    project_id,
+                    run_id,
+                    from_profile_id,
+                    to_profile_id,
+                    from_generation,
+                    from_generation + 1,
+                    idempotency_key,
+                    json.dumps(snapshot),
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM handovers WHERE handover_id = ?",
+                (handover_id,),
+            ).fetchone()
+            assert row is not None
+            return self._row_to_handover(row), True
+
+    def commit_handover_atomic(
+        self,
+        *,
+        project_id: str,
+        run_id: str,
+        handover_id: str,
+        expected_from_generation: int,
+        to_profile_id: str,
+        ack_message: str,
+    ) -> RunRecord:
+        """Atomically commit new lead, increment leadership generation, and unpause run."""
+        now = _iso_now()
+        with self._write_tx() as conn:
+            cur = conn.execute(
+                """
+                UPDATE runs
+                SET lead_profile_id = ?,
+                    leadership_generation = leadership_generation + 1,
+                    paused_for_handover = 0
+                WHERE project_id = ? AND run_id = ? AND leadership_generation = ?
+                """,
+                (to_profile_id, project_id, run_id, expected_from_generation),
+            )
+            if cur.rowcount == 0:
+                raise StoreError(
+                    f"handover commit failed: generation mismatch for run {run_id!r}"
+                )
+            conn.execute(
+                """
+                UPDATE handovers
+                SET status = 'committed', ack_message = ?, completed_at = ?
+                WHERE handover_id = ? AND project_id = ?
+                """,
+                (ack_message, now, handover_id, project_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM runs WHERE project_id = ? AND run_id = ?",
+                (project_id, run_id),
+            ).fetchone()
+            assert row is not None
+            return self._row_to_run(row)
+
+    def abort_handover(
+        self,
+        *,
+        project_id: str,
+        run_id: str,
+        handover_id: str,
+        reason: str,
+    ) -> RunRecord:
+        """Abort a failed handover, keep the original lead and generation, and unpause."""
+        now = _iso_now()
+        with self._write_tx() as conn:
+            conn.execute(
+                "UPDATE runs SET paused_for_handover = 0 WHERE project_id = ? AND run_id = ?",
+                (project_id, run_id),
+            )
+            conn.execute(
+                """
+                UPDATE handovers
+                SET status = 'failed', reason = ?, completed_at = ?
+                WHERE handover_id = ? AND project_id = ?
+                """,
+                (reason, now, handover_id, project_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM runs WHERE project_id = ? AND run_id = ?",
+                (project_id, run_id),
+            ).fetchone()
+            if row is None:
+                raise StoreError(f"run {run_id!r} not found in project {project_id!r}")
+            return self._row_to_run(row)
+
+    def mark_attempt_delivered_once(
+        self,
+        *,
+        project_id: str,
+        attempt_id: str,
+        lead_profile_id: str,
+        leadership_generation: int,
+    ) -> bool:
+        """Mark an attempt result as delivered to the active lead exactly once."""
+        with self._write_tx() as conn:
+            cur = conn.execute(
+                """
+                UPDATE attempts
+                SET delivered_to_profile_id = ?, delivered_generation = ?
+                WHERE project_id = ? AND attempt_id = ? AND delivered_to_profile_id IS NULL
+                """,
+                (lead_profile_id, leadership_generation, project_id, attempt_id),
+            )
+            return cur.rowcount == 1
+
+    def list_handovers(self, project_id: str, run_id: str) -> list[HandoverRecord]:
+        """List handover records for a project run in chronological order."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM handovers
+                WHERE project_id = ? AND run_id = ?
+                ORDER BY created_at, handover_id
+                """,
+                (project_id, run_id),
+            ).fetchall()
+            return [self._row_to_handover(r) for r in rows]
+
+    @staticmethod
+    def _row_to_run(row: sqlite3.Row) -> RunRecord:
+        return RunRecord(
+            run_id=row["run_id"],
+            project_id=row["project_id"],
+            config_revision=int(row["config_revision"]),
+            lead_profile_id=row["lead_profile_id"],
+            leadership_generation=int(row["leadership_generation"]),
+            objective=row["objective"],
+            status=row["status"],
+            created_at=row["created_at"],
+            paused_for_handover=bool(row["paused_for_handover"]),
+        )
+
+    @staticmethod
+    def _row_to_handover(row: sqlite3.Row) -> HandoverRecord:
+        return HandoverRecord(
+            handover_id=row["handover_id"],
+            project_id=row["project_id"],
+            run_id=row["run_id"],
+            from_profile_id=row["from_profile_id"],
+            to_profile_id=row["to_profile_id"],
+            from_generation=int(row["from_generation"]),
+            to_generation=int(row["to_generation"]),
+            idempotency_key=row["idempotency_key"],
+            status=row["status"],
+            snapshot=json.loads(row["snapshot_json"]),
+            ack_message=row["ack_message"],
+            reason=row["reason"],
+            created_at=row["created_at"],
+            completed_at=row["completed_at"],
+        )
+
     def get_run(self, project_id: str, run_id: str) -> RunRecord | None:
         """Fetch a run strictly within project_id."""
         with self._lock:
@@ -839,7 +1085,7 @@ class HubStore:
             ).fetchone()
             if row is None:
                 return None
-            return RunRecord(**dict(row))
+            return self._row_to_run(row)
 
     def get_assignment(self, project_id: str, assignment_id: str) -> AssignmentRecord | None:
         """Fetch an assignment strictly within project_id."""
