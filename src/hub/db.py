@@ -1,0 +1,886 @@
+"""SQLite durable store with transactional migrations and strict project scoping."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from hub.contracts import (
+    ErrorCategory,
+    ModelProfile,
+    PermissionScope,
+    Role,
+    TaskStatus,
+    TurnOutcomeStatus,
+    TurnResult,
+    UsageMetrics,
+    utc_now,
+)
+
+MIGRATIONS_DIR = Path(__file__).parent / "migrations"
+
+
+class StoreError(ValueError):
+    """Raised on project boundary violations, missing entities, or DB conflicts."""
+
+
+@dataclass(frozen=True, slots=True)
+class RunRecord:
+    run_id: str
+    project_id: str
+    config_revision: int
+    lead_profile_id: str
+    leadership_generation: int
+    objective: str
+    status: str
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class AssignmentRecord:
+    assignment_id: str
+    project_id: str
+    run_id: str
+    task_name: str
+    role: Role
+    assigned_profile_id: str
+    workspace_root: str
+    permission_scope: PermissionScope
+    status: TaskStatus
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionRecord:
+    native_session_id: str
+    project_id: str
+    adapter_id: str
+    profile_id: str
+    workspace_root: str
+    permission_scope: PermissionScope
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptRecord:
+    attempt_id: str
+    project_id: str
+    run_id: str
+    assignment_id: str
+    profile_id: str
+    model: str | None
+    native_session_id: str | None
+    workspace_root: str
+    permission_scope: PermissionScope
+    base_commit: str | None
+    idempotency_key: str
+    status: TaskStatus
+    answer: str
+    usage: UsageMetrics
+    error_category: ErrorCategory | None
+    error_message: str | None
+    created_at: str
+    finished_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class MessageRecord:
+    message_id: int
+    project_id: str
+    run_id: str
+    assignment_id: str | None
+    attempt_id: str | None
+    author_role: str
+    author_profile_id: str | None
+    body: str
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionRecord:
+    decision_id: str
+    project_id: str
+    run_id: str
+    title: str
+    rationale: str
+    author_profile_id: str
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactRecord:
+    artifact_id: int
+    project_id: str
+    run_id: str
+    attempt_id: str
+    path: str
+    kind: str
+    sha256: str | None
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class EventRecord:
+    event_id: int
+    project_id: str
+    run_id: str
+    attempt_id: str
+    kind: str
+    message: str
+    payload: dict[str, Any]
+    created_at: str
+
+
+_OUTCOME_TO_TASK_STATUS: dict[TurnOutcomeStatus, TaskStatus] = {
+    TurnOutcomeStatus.COMPLETED: TaskStatus.COMPLETED,
+    TurnOutcomeStatus.FAILED: TaskStatus.FAILED,
+    TurnOutcomeStatus.CANCELLED: TaskStatus.CANCELLED,
+    TurnOutcomeStatus.INTERRUPTED: TaskStatus.INTERRUPTED,
+    TurnOutcomeStatus.SESSION_EXPIRED: TaskStatus.FAILED,
+    TurnOutcomeStatus.WAITING_INPUT: TaskStatus.WAITING_INPUT,
+}
+
+
+def _iso_now() -> str:
+    return utc_now().isoformat()
+
+
+def _row_to_attempt(row: sqlite3.Row) -> AttemptRecord:
+    usage = (
+        UsageMetrics.model_validate_json(row["usage_json"])
+        if row["usage_json"]
+        else UsageMetrics()
+    )
+    err_cat = ErrorCategory(row["error_category"]) if row["error_category"] else None
+    return AttemptRecord(
+        attempt_id=row["attempt_id"],
+        project_id=row["project_id"],
+        run_id=row["run_id"],
+        assignment_id=row["assignment_id"],
+        profile_id=row["profile_id"],
+        model=row["model"],
+        native_session_id=row["native_session_id"],
+        workspace_root=row["workspace_root"],
+        permission_scope=PermissionScope(row["permission_scope"]),
+        base_commit=row["base_commit"],
+        idempotency_key=row["idempotency_key"],
+        status=TaskStatus(row["status"]),
+        answer=row["answer"],
+        usage=usage,
+        error_category=err_cat,
+        error_message=row["error_message"],
+        created_at=row["created_at"],
+        finished_at=row["finished_at"],
+    )
+
+
+class HubStore:
+    """Thread-safe SQLite store owning hub state and project boundaries."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self._db_path = Path(db_path)
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(
+            self._db_path,
+            timeout=30.0,
+            isolation_level=None,
+            check_same_thread=False,
+        )
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        self._conn.execute("PRAGMA busy_timeout = 5000")
+        self._conn.execute("PRAGMA journal_mode = WAL")
+        self._migrate()
+
+    def __enter__(self) -> HubStore:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close the underlying SQLite connection."""
+        with self._lock:
+            self._conn.close()
+
+    @contextmanager
+    def _write_tx(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
+            else:
+                if self._conn.in_transaction:
+                    self._conn.execute("COMMIT")
+
+    def _migrate(self) -> None:
+        migration_files = sorted(MIGRATIONS_DIR.glob("*.sql"))
+        with self._write_tx() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                )
+                """
+            )
+            applied = {
+                row["version"]
+                for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+            }
+            for path in migration_files:
+                if path.name in applied:
+                    continue
+                sql = path.read_text(encoding="utf-8")
+                conn.executescript(sql)
+                # executescript commits implicitly; start transaction for recording migration
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                    (path.name, _iso_now()),
+                )
+
+    def foreign_keys_enabled(self) -> bool:
+        """Return True if SQLite foreign key enforcement is active."""
+        with self._lock:
+            row = self._conn.execute("PRAGMA foreign_keys").fetchone()
+            return bool(row and row[0] == 1)
+
+    def schema_snapshot(self) -> dict[str, str]:
+        """Return deterministic DDL definitions for all tables and indexes."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT type, name, sql
+                FROM sqlite_master
+                WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+                ORDER BY type, name
+                """
+            ).fetchall()
+            return {f"{r['type']}:{r['name']}": r["sql"] for r in rows}
+
+    def register_project(self, *, project_id: str, name: str, canonical_root: str) -> None:
+        """Register a project root."""
+        with self._write_tx() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO projects(project_id, name, canonical_root, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (project_id, name, canonical_root, _iso_now()),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise StoreError(f"failed to register project {project_id!r}: {exc}") from exc
+
+    def upsert_profile(self, profile: ModelProfile, *, config_revision: int = 1) -> None:
+        """Insert or update a validated profile definition."""
+        with self._write_tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO profiles(
+                    profile_id, adapter_id, model, reasoning_effort,
+                    billing_mode, config_revision, limits_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(profile_id) DO UPDATE SET
+                    adapter_id = excluded.adapter_id,
+                    model = excluded.model,
+                    reasoning_effort = excluded.reasoning_effort,
+                    billing_mode = excluded.billing_mode,
+                    config_revision = excluded.config_revision,
+                    limits_json = excluded.limits_json
+                """,
+                (
+                    profile.profile_id,
+                    profile.adapter_id,
+                    profile.model,
+                    profile.reasoning_effort,
+                    profile.billing_mode.value,
+                    config_revision,
+                    profile.limits.model_dump_json(),
+                    _iso_now(),
+                ),
+            )
+
+    def create_run(
+        self,
+        *,
+        run_id: str,
+        project_id: str,
+        config_revision: int,
+        lead_profile_id: str,
+        objective: str,
+    ) -> RunRecord:
+        """Create a run scoped to a registered project."""
+        now = _iso_now()
+        with self._write_tx() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO runs(
+                        run_id, project_id, config_revision, lead_profile_id,
+                        leadership_generation, objective, status, created_at
+                    )
+                    VALUES (?, ?, ?, ?, 1, ?, 'active', ?)
+                    """,
+                    (run_id, project_id, config_revision, lead_profile_id, objective, now),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise StoreError(f"failed to create run {run_id!r}: {exc}") from exc
+        return RunRecord(
+            run_id=run_id,
+            project_id=project_id,
+            config_revision=config_revision,
+            lead_profile_id=lead_profile_id,
+            leadership_generation=1,
+            objective=objective,
+            status="active",
+            created_at=now,
+        )
+
+    def create_assignment(
+        self,
+        *,
+        assignment_id: str,
+        project_id: str,
+        run_id: str,
+        task_name: str,
+        role: Role,
+        assigned_profile_id: str,
+        workspace_root: str,
+        permission_scope: PermissionScope,
+    ) -> AssignmentRecord:
+        """Create a task assignment inside an existing run of the same project."""
+        now = _iso_now()
+        with self._write_tx() as conn:
+            run_row = conn.execute(
+                "SELECT project_id FROM runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            if run_row is None or run_row["project_id"] != project_id:
+                raise StoreError(
+                    f"run {run_id!r} does not belong to project {project_id!r}"
+                )
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO assignments(
+                        assignment_id, project_id, run_id, task_name, role,
+                        assigned_profile_id, workspace_root, permission_scope,
+                        status, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        assignment_id,
+                        project_id,
+                        run_id,
+                        task_name,
+                        role.value,
+                        assigned_profile_id,
+                        workspace_root,
+                        permission_scope.value,
+                        TaskStatus.QUEUED.value,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise StoreError(f"failed to create assignment {assignment_id!r}: {exc}") from exc
+        return AssignmentRecord(
+            assignment_id=assignment_id,
+            project_id=project_id,
+            run_id=run_id,
+            task_name=task_name,
+            role=role,
+            assigned_profile_id=assigned_profile_id,
+            workspace_root=workspace_root,
+            permission_scope=permission_scope,
+            status=TaskStatus.QUEUED,
+            created_at=now,
+        )
+
+    def dispatch_attempt(
+        self,
+        *,
+        attempt_id: str,
+        project_id: str,
+        run_id: str,
+        assignment_id: str,
+        profile_id: str,
+        model: str | None,
+        workspace_root: str,
+        permission_scope: PermissionScope,
+        idempotency_key: str,
+        base_commit: str | None = None,
+        native_session_id: str | None = None,
+    ) -> tuple[AttemptRecord, bool]:
+        """Idempotently create a running attempt or return the existing one."""
+        now = _iso_now()
+        with self._write_tx() as conn:
+            run_row = conn.execute(
+                "SELECT project_id FROM runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            if run_row is None or run_row["project_id"] != project_id:
+                raise StoreError(f"run {run_id!r} does not belong to project {project_id!r}")
+
+            asgn_row = conn.execute(
+                "SELECT project_id, run_id FROM assignments WHERE assignment_id = ?",
+                (assignment_id,),
+            ).fetchone()
+            if (
+                asgn_row is None
+                or asgn_row["project_id"] != project_id
+                or asgn_row["run_id"] != run_id
+            ):
+                raise StoreError(
+                    f"assignment {assignment_id!r} does not belong to run {run_id!r}"
+                )
+
+            existing = conn.execute(
+                """
+                SELECT * FROM attempts
+                WHERE project_id = ? AND idempotency_key = ?
+                """,
+                (project_id, idempotency_key),
+            ).fetchone()
+            if existing is not None:
+                return _row_to_attempt(existing), False
+
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO attempts(
+                        attempt_id, project_id, run_id, assignment_id, profile_id,
+                        model, native_session_id, workspace_root, permission_scope,
+                        base_commit, idempotency_key, status, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        attempt_id,
+                        project_id,
+                        run_id,
+                        assignment_id,
+                        profile_id,
+                        model,
+                        native_session_id,
+                        workspace_root,
+                        permission_scope.value,
+                        base_commit,
+                        idempotency_key,
+                        TaskStatus.RUNNING.value,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                existing = conn.execute(
+                    """
+                    SELECT * FROM attempts
+                    WHERE project_id = ? AND idempotency_key = ?
+                    """,
+                    (project_id, idempotency_key),
+                ).fetchone()
+                if existing is not None:
+                    return _row_to_attempt(existing), False
+                if "idx_attempts_one_active_writer_per_workspace" in str(exc) or (
+                    permission_scope == PermissionScope.WORKSPACE_WRITE
+                ):
+                    raise StoreError(
+                        f"an active writer is already running in workspace {workspace_root!r}"
+                    ) from exc
+                raise StoreError(f"failed to dispatch attempt {attempt_id!r}: {exc}") from exc
+
+            conn.execute(
+                "UPDATE assignments SET status = ? WHERE assignment_id = ?",
+                (TaskStatus.RUNNING.value, assignment_id),
+            )
+            inserted = conn.execute(
+                "SELECT * FROM attempts WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+            assert inserted is not None
+            return _row_to_attempt(inserted), True
+
+    def record_turn_completion(
+        self,
+        *,
+        project_id: str,
+        attempt_id: str,
+        result: TurnResult,
+        author_role: Role,
+        author_profile_id: str | None = None,
+    ) -> None:
+        """Persist turn outcome, session, message, artifacts, and ordered events atomically."""
+        now = _iso_now()
+        task_status = _OUTCOME_TO_TASK_STATUS[result.status]
+        with self._write_tx() as conn:
+            att = conn.execute(
+                "SELECT * FROM attempts WHERE attempt_id = ? AND project_id = ?",
+                (attempt_id, project_id),
+            ).fetchone()
+            if att is None:
+                raise StoreError(
+                    f"attempt {attempt_id!r} does not belong to project {project_id!r}"
+                )
+
+            native_session_id: str | None = att["native_session_id"]
+            if result.session_ref is not None:
+                if result.session_ref.project_id != project_id:
+                    raise StoreError("session_ref project_id does not match attempt project_id")
+                native_session_id = result.session_ref.native_session_id
+                conn.execute(
+                    """
+                    INSERT INTO sessions(
+                        native_session_id, project_id, adapter_id, profile_id,
+                        workspace_root, permission_scope, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(native_session_id) DO UPDATE SET
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        native_session_id,
+                        project_id,
+                        result.session_ref.adapter_id,
+                        result.session_ref.profile_id,
+                        result.session_ref.workspace_root,
+                        result.session_ref.permission_scope.value,
+                        now,
+                        now,
+                    ),
+                )
+
+            conn.execute(
+                """
+                UPDATE attempts
+                SET status = ?,
+                    native_session_id = ?,
+                    answer = ?,
+                    usage_json = ?,
+                    error_category = ?,
+                    error_message = ?,
+                    finished_at = ?
+                WHERE attempt_id = ? AND project_id = ?
+                """,
+                (
+                    task_status.value,
+                    native_session_id,
+                    result.answer,
+                    result.usage.model_dump_json(),
+                    result.error_category.value if result.error_category else None,
+                    result.error_message,
+                    now,
+                    attempt_id,
+                    project_id,
+                ),
+            )
+
+            conn.execute(
+                "UPDATE assignments SET status = ? WHERE assignment_id = ? AND project_id = ?",
+                (task_status.value, att["assignment_id"], project_id),
+            )
+
+            if result.answer:
+                conn.execute(
+                    """
+                    INSERT INTO messages(
+                        project_id, run_id, assignment_id, attempt_id,
+                        author_role, author_profile_id, body, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        project_id,
+                        att["run_id"],
+                        att["assignment_id"],
+                        attempt_id,
+                        author_role.value,
+                        author_profile_id or att["profile_id"],
+                        result.answer,
+                        now,
+                    ),
+                )
+
+            for artifact in result.artifacts:
+                conn.execute(
+                    """
+                    INSERT INTO artifacts(
+                        project_id, run_id, attempt_id, path, kind, sha256, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        project_id,
+                        att["run_id"],
+                        attempt_id,
+                        artifact.path,
+                        artifact.kind,
+                        artifact.sha256,
+                        now,
+                    ),
+                )
+
+            for event in result.events:
+                conn.execute(
+                    """
+                    INSERT INTO events(
+                        project_id, run_id, attempt_id, kind, message, payload_json, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        project_id,
+                        att["run_id"],
+                        attempt_id,
+                        event.kind.value,
+                        event.message,
+                        json.dumps(event.payload),
+                        event.timestamp.isoformat(),
+                    ),
+                )
+
+    def record_decision(
+        self,
+        *,
+        decision_id: str,
+        project_id: str,
+        run_id: str,
+        title: str,
+        rationale: str,
+        author_profile_id: str,
+    ) -> DecisionRecord:
+        """Persist an accepted run decision scoped to a project."""
+        now = _iso_now()
+        with self._write_tx() as conn:
+            run_row = conn.execute(
+                "SELECT project_id FROM runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            if run_row is None or run_row["project_id"] != project_id:
+                raise StoreError(f"run {run_id!r} does not belong to project {project_id!r}")
+            conn.execute(
+                """
+                INSERT INTO decisions(
+                    decision_id, project_id, run_id, title, rationale,
+                    author_profile_id, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (decision_id, project_id, run_id, title, rationale, author_profile_id, now),
+            )
+        return DecisionRecord(
+            decision_id=decision_id,
+            project_id=project_id,
+            run_id=run_id,
+            title=title,
+            rationale=rationale,
+            author_profile_id=author_profile_id,
+            created_at=now,
+        )
+
+    def get_run(self, project_id: str, run_id: str) -> RunRecord | None:
+        """Fetch a run strictly within project_id."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM runs WHERE project_id = ? AND run_id = ?",
+                (project_id, run_id),
+            ).fetchone()
+            if row is None:
+                return None
+            return RunRecord(**dict(row))
+
+    def list_assignments(
+        self,
+        project_id: str,
+        run_id: str | None = None,
+    ) -> list[AssignmentRecord]:
+        """List assignments strictly scoped to project_id."""
+        with self._lock:
+            if run_id is not None:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM assignments
+                    WHERE project_id = ? AND run_id = ?
+                    ORDER BY created_at, assignment_id
+                    """,
+                    (project_id, run_id),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM assignments
+                    WHERE project_id = ?
+                    ORDER BY created_at, assignment_id
+                    """,
+                    (project_id,),
+                ).fetchall()
+            return [
+                AssignmentRecord(
+                    assignment_id=r["assignment_id"],
+                    project_id=r["project_id"],
+                    run_id=r["run_id"],
+                    task_name=r["task_name"],
+                    role=Role(r["role"]),
+                    assigned_profile_id=r["assigned_profile_id"],
+                    workspace_root=r["workspace_root"],
+                    permission_scope=PermissionScope(r["permission_scope"]),
+                    status=TaskStatus(r["status"]),
+                    created_at=r["created_at"],
+                )
+                for r in rows
+            ]
+
+    def list_attempts(
+        self,
+        project_id: str,
+        assignment_id: str | None = None,
+    ) -> list[AttemptRecord]:
+        """List attempts strictly scoped to project_id."""
+        with self._lock:
+            if assignment_id is not None:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM attempts
+                    WHERE project_id = ? AND assignment_id = ?
+                    ORDER BY created_at, attempt_id
+                    """,
+                    (project_id, assignment_id),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM attempts
+                    WHERE project_id = ?
+                    ORDER BY created_at, attempt_id
+                    """,
+                    (project_id,),
+                ).fetchall()
+            return [_row_to_attempt(r) for r in rows]
+
+    def list_sessions(self, project_id: str) -> list[SessionRecord]:
+        """List native provider sessions strictly scoped to project_id."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM sessions
+                WHERE project_id = ?
+                ORDER BY created_at, native_session_id
+                """,
+                (project_id,),
+            ).fetchall()
+            return [
+                SessionRecord(
+                    native_session_id=r["native_session_id"],
+                    project_id=r["project_id"],
+                    adapter_id=r["adapter_id"],
+                    profile_id=r["profile_id"],
+                    workspace_root=r["workspace_root"],
+                    permission_scope=PermissionScope(r["permission_scope"]),
+                    created_at=r["created_at"],
+                    updated_at=r["updated_at"],
+                )
+                for r in rows
+            ]
+
+    def list_messages(self, project_id: str, run_id: str | None = None) -> list[MessageRecord]:
+        """List ordered messages strictly scoped to project_id."""
+        with self._lock:
+            if run_id is not None:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM messages
+                    WHERE project_id = ? AND run_id = ?
+                    ORDER BY message_id
+                    """,
+                    (project_id, run_id),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM messages WHERE project_id = ? ORDER BY message_id",
+                    (project_id,),
+                ).fetchall()
+            return [MessageRecord(**dict(r)) for r in rows]
+
+    def list_artifacts(self, project_id: str, run_id: str | None = None) -> list[ArtifactRecord]:
+        """List ordered artifacts strictly scoped to project_id."""
+        with self._lock:
+            if run_id is not None:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM artifacts
+                    WHERE project_id = ? AND run_id = ?
+                    ORDER BY artifact_id
+                    """,
+                    (project_id, run_id),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM artifacts WHERE project_id = ? ORDER BY artifact_id",
+                    (project_id,),
+                ).fetchall()
+            return [ArtifactRecord(**dict(r)) for r in rows]
+
+    def list_decisions(self, project_id: str, run_id: str | None = None) -> list[DecisionRecord]:
+        """List decisions strictly scoped to project_id."""
+        with self._lock:
+            if run_id is not None:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM decisions
+                    WHERE project_id = ? AND run_id = ?
+                    ORDER BY created_at, decision_id
+                    """,
+                    (project_id, run_id),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM decisions WHERE project_id = ? ORDER BY created_at, decision_id",
+                    (project_id,),
+                ).fetchall()
+            return [DecisionRecord(**dict(r)) for r in rows]
+
+    def list_events(self, project_id: str, attempt_id: str | None = None) -> list[EventRecord]:
+        """List ordered events strictly scoped to project_id."""
+        with self._lock:
+            if attempt_id is not None:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM events
+                    WHERE project_id = ? AND attempt_id = ?
+                    ORDER BY event_id
+                    """,
+                    (project_id, attempt_id),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM events WHERE project_id = ? ORDER BY event_id",
+                    (project_id,),
+                ).fetchall()
+            return [
+                EventRecord(
+                    event_id=r["event_id"],
+                    project_id=r["project_id"],
+                    run_id=r["run_id"],
+                    attempt_id=r["attempt_id"],
+                    kind=r["kind"],
+                    message=r["message"],
+                    payload=json.loads(r["payload_json"]),
+                    created_at=r["created_at"],
+                )
+                for r in rows
+            ]
