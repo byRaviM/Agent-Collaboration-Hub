@@ -1,6 +1,6 @@
 # Agent Collaboration Hub
 
-**15 December 2026 · Phase 3 complete (real Codex & Antigravity adapters + live gate passing; Phase 4 next)**
+**15 December 2026 · Phase 4 complete (v0.2 two-way live consult pilot passing; Phase 5 next)**
 
 Agent Collaboration Hub aims to let one person direct several agents from one conversation. A local service will own project state, permissions and assignments. Thin MCP clients will connect each interface, and adapters will handle provider-specific sessions. The working name is provisional.
 
@@ -16,12 +16,12 @@ Agent Collaboration Hub aims to let one person direct several agents from one co
 | Item | Status |
 |---|---|
 | Product and engineering plan | Ready for review |
-| Git repository | Phase 0 investigation + fixtures + Phase 1 core + Phase 2 shared service & MCP + Phase 3 Codex & Antigravity adapters (offline + opt-in live gate) |
+| Git repository | Phases 0–4 complete: offline core, shared named-pipe service, thin MCP servers, real Codex/Antigravity adapters, scheduler, discussion engine, consolidated reports, and passing live two-way consult pilot |
 | Windows launch & recall | 8/8 live CLI recall turns passed; `agy --input-format stream-json` verified without ConPTY |
 | Safety & isolation | Denied canary writes, negative cases, timeouts and Windows Job Object cancellation (surviving sibling) passed. Antigravity `read_file` outside `cwd` flagged for Phase 3 rule scoping |
 | Account access | Signed-in CLI runs succeeded pre/post-flight with API credentials excluded and paid credit use guarded |
 | Previous bridge | Public source reviewed only. No dependency or installation |
-| Next decision | Proceed to Phase 4 (discussion routing, scheduler, consolidated report, and two-way consult pilot) |
+| Next decision | Proceed to Phase 5 (leadership handover, generation fencing, profile switching, and live cross-interface continuation) |
 
 See the [Phase 0 evidence and test conditions](docs/compatibility.md) before installing tools, changing settings, sending prompts or beginning the build. Keep live tests opt-in and use disposable data only.
 

@@ -108,7 +108,7 @@ Use PASS, FAIL, BLOCKED or UNVERIFIED. For every update record date, host, versi
 | Cancellation stops only owned processes | PASS (Windows Job Object; 1 PID killed, sibling survived) | PASS (Windows Job Object; 11 PIDs killed, sibling survived) |
 | CLI MCP client can reach local service | UNVERIFIED (Phase 2) | UNVERIFIED (Phase 2) |
 | Desktop MCP client can reach local service | UNVERIFIED (Phase 2) | UNVERIFIED (Phase 2) |
-| Live lead and worker role reversal | UNVERIFIED (Phase 4) | UNVERIFIED (Phase 4) |
+| Live lead and worker role reversal | PASS (Phase 4 live two-way consult pilot: 2 follow-ups each direction) | PASS (Phase 4 live two-way consult pilot: 2 follow-ups each direction) |
 
 **Do not infer success from a model's self-report.** Verify effects from events, file comparisons, process state and provider settings. A blocked live capability does not prevent offline contract design.
 

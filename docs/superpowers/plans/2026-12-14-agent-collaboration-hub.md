@@ -134,11 +134,11 @@ Files: process, codex and antigravity adapters. Tests: `tests/test_process.py`, 
 
 Files: scheduler, discussion, report and MCP server. Tests: `tests/test_discussion.py`, `tests/test_scheduler.py`, `tests/live/test_consult.py`.
 
-- [ ] Send a scoped brief for independent review. Withhold the lead's preferred answer until the independent response arrives.
-- [ ] Deliver the lead's challenge to the original reviewer session. Preserve each visible exchange with author, task and timestamp.
-- [ ] Allow the reviewer to ask a question. Route it to the lead, record its answer and resume the reviewer. Escalate missing user preferences through the active interface.
-- [ ] Stop on agreement, unresolved disagreement, timeout, cancellation or exhausted budget. Produce one report containing recommendation, evidence, dissent and remaining decisions.
-- [ ] Run the same exercise with Codex and Antigravity exchanging roles. Verify only one user-facing summary appears per run in the active interface.
+- [x] Send a scoped brief for independent review. Withhold the lead's preferred answer until the independent response arrives.
+- [x] Deliver the lead's challenge to the original reviewer session. Preserve each visible exchange with author, task and timestamp.
+- [x] Allow the reviewer to ask a question. Route it to the lead, record its answer and resume the reviewer. Escalate missing user preferences through the active interface.
+- [x] Stop on agreement, unresolved disagreement, timeout, cancellation or exhausted budget. Produce one report containing recommendation, evidence, dissent and remaining decisions.
+- [x] Run the same exercise with Codex and Antigravity exchanging roles. Verify only one user-facing summary appears per run in the active interface.
 
 **Gate:** `uv run pytest tests/test_discussion.py tests/test_scheduler.py -q` passes. Demonstrate two substantive follow-ups in each direction with no manual copying. This is the first pilot, before file editing.
 
