@@ -606,6 +606,7 @@ class HubStore:
         result: TurnResult,
         author_role: Role,
         author_profile_id: str | None = None,
+        deliver_to_active_lead: bool = False,
     ) -> None:
         """Persist turn outcome, session, message, artifacts, and ordered events atomically."""
         now = _iso_now()
@@ -619,6 +620,18 @@ class HubStore:
                 raise StoreError(
                     f"attempt {attempt_id!r} does not belong to project {project_id!r}"
                 )
+
+            delivered_profile: str | None = att["delivered_to_profile_id"]
+            delivered_gen: int | None = att["delivered_generation"]
+            if deliver_to_active_lead and delivered_profile is None:
+                run_row = conn.execute(
+                    "SELECT lead_profile_id, leadership_generation FROM runs "
+                    "WHERE project_id = ? AND run_id = ?",
+                    (project_id, att["run_id"]),
+                ).fetchone()
+                if run_row is not None:
+                    delivered_profile = str(run_row["lead_profile_id"])
+                    delivered_gen = int(run_row["leadership_generation"])
 
             native_session_id: str | None = att["native_session_id"]
             if result.session_ref is not None:
@@ -656,7 +669,9 @@ class HubStore:
                     usage_json = ?,
                     error_category = ?,
                     error_message = ?,
-                    finished_at = ?
+                    finished_at = ?,
+                    delivered_to_profile_id = ?,
+                    delivered_generation = ?
                 WHERE attempt_id = ? AND project_id = ?
                 """,
                 (
@@ -667,6 +682,8 @@ class HubStore:
                     result.error_category.value if result.error_category else None,
                     result.error_message,
                     now,
+                    delivered_profile,
+                    delivered_gen,
                     attempt_id,
                     project_id,
                 ),

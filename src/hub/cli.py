@@ -10,10 +10,13 @@ import sys
 import time
 from pathlib import Path
 
+from hub.adapters.antigravity import AntigravityAdapter
+from hub.adapters.codex import CodexAdapter
 from hub.service import (
     HubClient,
     HubService,
     connect_existing_client,
+    default_live_profiles,
 )
 from hub.transport import InstanceLock
 
@@ -103,6 +106,16 @@ def ensure_background_service(
     return connect_existing_client(base, timeout=10.0)
 
 
+def _build_real_adapters_and_profiles():
+    return (
+        {
+            "codex": CodexAdapter(),
+            "antigravity": AntigravityAdapter(),
+        },
+        default_live_profiles(),
+    )
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     base = Path(args.state_dir).resolve()
     base.mkdir(parents=True, exist_ok=True)
@@ -111,8 +124,12 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         print(f"Service already running for {base}", file=sys.stderr)
         return 0
 
-    adapters = _build_fake_adapters(args.fake_slow_attempt or []) if args.fake else {}
-    service = HubService(base, adapters=adapters, instance_lock=lock)
+    if args.fake:
+        adapters = _build_fake_adapters(args.fake_slow_attempt or [])
+        profiles = None
+    else:
+        adapters, profiles = _build_real_adapters_and_profiles()
+    service = HubService(base, adapters=adapters, profiles=profiles, instance_lock=lock)
     service.start()
     try:
         while not service.wait_until_stopped(timeout=0.5):

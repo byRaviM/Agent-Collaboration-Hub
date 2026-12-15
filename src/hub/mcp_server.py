@@ -98,6 +98,14 @@ def build_mcp_server(
 
         return server
 
+    @server.tool(description="Ping the shared local Hub service and list loaded adapters.")
+    def hub_service_status() -> str:
+        return _json_text(client.ping())
+
+    @server.tool(description="List validated model profiles available for runs and reviews.")
+    def hub_list_profiles() -> str:
+        return _json_text({"profiles": client.list_profiles()})
+
     @server.tool(description="List registered projects.")
     def hub_list_projects() -> str:
         return _json_text({"projects": client.list_projects()})

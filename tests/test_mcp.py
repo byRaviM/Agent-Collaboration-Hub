@@ -77,19 +77,28 @@ async def test_user_mcp_stdio_tools_nonblocking_and_cross_client_cancel(tmp_path
                     tools_res = await session1.list_tools()
                     tool_names = {t.name for t in tools_res.tools}
                     expected_user_tools = {
+                        "hub_service_status",
+                        "hub_list_profiles",
                         "hub_list_projects",
                         "hub_register_project",
                         "hub_open_run",
                         "hub_inspect_status",
                         "hub_consult",
+                        "hub_discuss",
                         "hub_reply",
                         "hub_delegate",
                         "hub_fetch_results",
                         "hub_read_messages",
+                        "hub_transfer_leadership",
+                        "hub_attach_run",
                         "hub_cancel_job",
                         "hub_export_report",
                     }
                     assert expected_user_tools.issubset(tool_names)
+                    profiles_out = _extract_json(
+                        await session1.call_tool("hub_list_profiles", {})
+                    )
+                    assert len(profiles_out["profiles"]) >= 2
                     assert "shell" not in tool_names
                     assert "run_command" not in tool_names
 

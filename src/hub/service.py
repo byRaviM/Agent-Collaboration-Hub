@@ -80,6 +80,49 @@ def default_fake_profiles() -> list[ModelProfile]:
     ]
 
 
+def default_live_profiles() -> list[ModelProfile]:
+    """Return default subscription-only profiles for Codex and Antigravity CLIs."""
+    return [
+        ModelProfile(
+            profile_id="codex-astra-low",
+            adapter_id="codex",
+            model="gpt-6.3-astra",
+            reasoning_effort="low",
+            billing_mode=BillingMode.SUBSCRIPTION,
+            limits=ProfileLimits(),
+        ),
+        ModelProfile(
+            profile_id="codex-astra-medium",
+            adapter_id="codex",
+            model="gpt-6.3-astra",
+            reasoning_effort="medium",
+            billing_mode=BillingMode.SUBSCRIPTION,
+            limits=ProfileLimits(),
+        ),
+        ModelProfile(
+            profile_id="agy-neon-low",
+            adapter_id="antigravity",
+            model="gemini-4-neon-low",
+            billing_mode=BillingMode.SUBSCRIPTION,
+            limits=ProfileLimits(),
+        ),
+        ModelProfile(
+            profile_id="agy-neon-medium",
+            adapter_id="antigravity",
+            model="gemini-4-neon-medium",
+            billing_mode=BillingMode.SUBSCRIPTION,
+            limits=ProfileLimits(),
+        ),
+        ModelProfile(
+            profile_id="agy-neon-high",
+            adapter_id="antigravity",
+            model="gemini-4-neon-high",
+            billing_mode=BillingMode.SUBSCRIPTION,
+            limits=ProfileLimits(),
+        ),
+    ]
+
+
 class HubService:
     """Single-instance local service owning durable state, policy, and background turns."""
 
@@ -319,15 +362,8 @@ class HubService:
                     result=result,
                     author_role=role,
                     author_profile_id=profile.profile_id,
+                    deliver_to_active_lead=True,
                 )
-                cur_run = self._store.get_run(project_id, run_id)
-                if cur_run is not None:
-                    self._store.mark_attempt_delivered_once(
-                        project_id=project_id,
-                        attempt_id=attempt_id,
-                        lead_profile_id=cur_run.lead_profile_id,
-                        leadership_generation=cur_run.leadership_generation,
-                    )
             finally:
                 with self._lock:
                     self._active_jobs.pop(attempt_id, None)
@@ -350,6 +386,22 @@ class HubService:
                 "service_id": self._service_id,
                 "pipe_name": self._pipe_name,
                 "role": principal.role.value,
+                "adapters": sorted(self._adapters.keys()),
+            }
+
+        if method == "list_profiles":
+            authorize_operation(principal, "list_profiles", claimed_role=claimed_role)
+            return {
+                "profiles": [
+                    {
+                        "profile_id": p.profile_id,
+                        "adapter_id": p.adapter_id,
+                        "model": p.model,
+                        "reasoning_effort": p.reasoning_effort,
+                        "billing_mode": p.billing_mode.value,
+                    }
+                    for p in self._registry.profiles
+                ]
             }
 
         if method == "register_project":
@@ -983,6 +1035,9 @@ class HubClient:
 
     def ping(self) -> dict[str, Any]:
         return self.call("ping")
+
+    def list_profiles(self) -> list[dict[str, Any]]:
+        return list(self.call("list_profiles")["profiles"])
 
     def register_project(
         self,

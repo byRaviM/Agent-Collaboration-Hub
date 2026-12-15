@@ -15,6 +15,7 @@ FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0
 
 USER_OPERATIONS: frozenset[str] = frozenset({
     "ping",
+    "list_profiles",
     "register_project",
     "list_projects",
     "open_run",
