@@ -29,6 +29,7 @@ from hub.contracts import (
     TurnResult,
 )
 from hub.db import HubStore, StoreError
+from hub.discussion import DiscussionConfig
 from hub.policy import (
     ClientPrincipal,
     PolicyError,
@@ -36,6 +37,8 @@ from hub.policy import (
     canonicalize_root,
     ensure_path_within_project,
 )
+from hub.report import render_report_markdown
+from hub.scheduler import HubScheduler
 from hub.transport import (
     InstanceLock,
     NamedPipeClient,
@@ -110,6 +113,7 @@ class HubService:
             name=f"hub-loop-{self._service_id}",
             daemon=True,
         )
+        self._scheduler = HubScheduler(store=self._store, adapters=self._adapters)
         self._active_jobs: dict[str, tuple[str, Future[Any]]] = {}
         self._pipe_server = NamedPipeServer(self._pipe_name, self._handle_rpc)
         self._stop_event = threading.Event()
@@ -627,6 +631,61 @@ class HubService:
                     fut.result(timeout=3.0)
             return {"attempt_id": attempt_id, "cancel_requested": entry is not None}
 
+        if method == "run_discussion":
+            project_id = str(params["project_id"])
+            run_id = str(params["run_id"])
+            proj, run = self._require_project_and_run(
+                principal,
+                "run_discussion",
+                project_id,
+                run_id,
+                claimed_role=claimed_role,
+                provided_generation=params.get("leadership_generation"),
+                require_trusted=True,
+            )
+            lead_profile = self._registry.get(run.lead_profile_id)
+            reviewer_profile = self._registry.get(str(params["reviewer_profile_id"]))
+            workspace_candidate = params.get("workspace_path") or proj.canonical_root
+            safe_ws = ensure_path_within_project(
+                str(workspace_candidate),
+                Path(proj.canonical_root),
+                trusted=proj.trusted,
+            )
+            scope = PermissionScope(
+                params.get("permission_scope") or PermissionScope.READ_ONLY.value
+            )
+            cfg = DiscussionConfig(
+                max_rounds=int(params.get("max_rounds", 3)),
+                turn_timeout_seconds=int(params.get("turn_timeout_seconds", 120)),
+                attempt_prefix=params.get("attempt_prefix"),
+                min_followups=int(params.get("min_followups", 0)),
+            )
+            fut = asyncio.run_coroutine_threadsafe(
+                self._scheduler.run_consult_discussion(
+                    project_id=project_id,
+                    run_id=run_id,
+                    task_name=str(params["task_name"]),
+                    lead_profile=lead_profile,
+                    reviewer_profile=reviewer_profile,
+                    workspace_root=str(safe_ws),
+                    permission_scope=scope,
+                    objective=str(params["objective"]),
+                    constraints=tuple(params.get("constraints") or ()),
+                    context_excerpts=tuple(params.get("context_excerpts") or ()),
+                    lead_preferred_answer=params.get("lead_preferred_answer"),
+                    config=cfg,
+                ),
+                self._loop,
+            )
+            outcome = fut.result(timeout=float(cfg.turn_timeout_seconds) * (cfg.max_rounds + 2))
+            return {
+                "stop_reason": outcome.stop_reason.value,
+                "rounds_completed": outcome.rounds_completed,
+                "reviewer_session_ids": list(outcome.reviewer_session_ids),
+                "report": outcome.report.to_dict(),
+                "markdown": render_report_markdown(outcome.report),
+            }
+
         if method == "export_report":
             project_id = str(params["project_id"])
             run_id = str(params["run_id"])
@@ -640,13 +699,18 @@ class HubService:
             )
             msgs = self._store.list_messages(project_id, run_id=run_id)
             decisions = self._store.list_decisions(project_id, run_id=run_id)
-            return {
+            latest = self._scheduler.latest_report(project_id, run_id)
+            out: dict[str, Any] = {
                 "run_id": run.run_id,
                 "objective": run.objective,
                 "lead_profile_id": run.lead_profile_id,
                 "decisions": [{"title": d.title, "rationale": d.rationale} for d in decisions],
                 "messages": [{"author_role": m.author_role, "body": m.body} for m in msgs],
             }
+            if latest is not None:
+                out["consolidated_report"] = latest.to_dict()
+                out["markdown"] = render_report_markdown(latest)
+            return out
 
         if method == "mint_worker_token":
             project_id = str(params["project_id"])
@@ -894,6 +958,43 @@ class HubClient:
 
     def export_report(self, *, project_id: str, run_id: str) -> dict[str, Any]:
         return self.call("export_report", {"project_id": project_id, "run_id": run_id})
+
+    def run_discussion(
+        self,
+        *,
+        project_id: str,
+        run_id: str,
+        reviewer_profile_id: str,
+        task_name: str,
+        objective: str,
+        constraints: list[str] | None = None,
+        context_excerpts: list[str] | None = None,
+        lead_preferred_answer: str | None = None,
+        permission_scope: str = PermissionScope.READ_ONLY.value,
+        workspace_path: str | None = None,
+        max_rounds: int = 3,
+        attempt_prefix: str | None = None,
+        min_followups: int = 0,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "project_id": project_id,
+            "run_id": run_id,
+            "reviewer_profile_id": reviewer_profile_id,
+            "task_name": task_name,
+            "objective": objective,
+            "constraints": constraints or [],
+            "context_excerpts": context_excerpts or [],
+            "permission_scope": permission_scope,
+            "max_rounds": max_rounds,
+            "min_followups": min_followups,
+        }
+        if lead_preferred_answer is not None:
+            payload["lead_preferred_answer"] = lead_preferred_answer
+        if workspace_path is not None:
+            payload["workspace_path"] = workspace_path
+        if attempt_prefix is not None:
+            payload["attempt_prefix"] = attempt_prefix
+        return self.call("run_discussion", payload)
 
     def mint_worker_token(
         self,

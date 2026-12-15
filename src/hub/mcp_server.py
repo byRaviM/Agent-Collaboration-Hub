@@ -206,6 +206,35 @@ def build_mcp_server(
     def hub_cancel_job(project_id: str, attempt_id: str) -> str:
         return _json_text(client.cancel_job(project_id=project_id, attempt_id=attempt_id))
 
+    @server.tool(
+        description=(
+            "Run a bounded independent review and multi-turn discussion between the run lead "
+            "and a reviewer, returning one consolidated report."
+        )
+    )
+    def hub_discuss(
+        project_id: str,
+        run_id: str,
+        reviewer_profile_id: str,
+        task_name: str,
+        objective: str,
+        constraints: list[str] | None = None,
+        lead_preferred_answer: str | None = None,
+        max_rounds: int = 3,
+    ) -> str:
+        return _json_text(
+            client.run_discussion(
+                project_id=project_id,
+                run_id=run_id,
+                reviewer_profile_id=reviewer_profile_id,
+                task_name=task_name,
+                objective=objective,
+                constraints=constraints,
+                lead_preferred_answer=lead_preferred_answer,
+                max_rounds=max_rounds,
+            )
+        )
+
     @server.tool(description="Export a summary report for a run.")
     def hub_export_report(project_id: str, run_id: str) -> str:
         return _json_text(client.export_report(project_id=project_id, run_id=run_id))

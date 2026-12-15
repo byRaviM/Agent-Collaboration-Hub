@@ -20,6 +20,7 @@ USER_OPERATIONS: frozenset[str] = frozenset({
     "open_run",
     "inspect_status",
     "consult",
+    "run_discussion",
     "reply",
     "delegate",
     "fetch_results",
