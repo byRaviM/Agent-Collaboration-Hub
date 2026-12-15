@@ -146,11 +146,11 @@ Files: scheduler, discussion, report and MCP server. Tests: `tests/test_discussi
 
 Files: handover, scheduler, policy, MCP server. Tests: `tests/test_handover.py`, `tests/live/test_hosts.py`.
 
-- [ ] Pause new assignments. Capture objective, constraints, decisions and reasons, pending questions, owners, running jobs, branch references, test results and remaining budget.
-- [ ] Ask the proposed lead to acknowledge the snapshot. If it fails, retain the original lead and record the reason.
-- [ ] Commit lead identity and increment the leadership generation atomically. Reject further assignments from the old generation. Keep existing workers running and deliver their results once to the new lead.
-- [ ] Test staying in Codex while Neon makes the next assignment. Separately enter Antigravity, attach to the same run, and verify an informed continuation without a second execution.
-- [ ] Switch to a different profile for a new review. Verify the earlier native session remains linked only to the original profile.
+- [x] Pause new assignments. Capture objective, constraints, decisions and reasons, pending questions, owners, running jobs, branch references, test results and remaining budget.
+- [x] Ask the proposed lead to acknowledge the snapshot. If it fails, retain the original lead and record the reason.
+- [x] Commit lead identity and increment the leadership generation atomically. Reject further assignments from the old generation. Keep existing workers running and deliver their results once to the new lead.
+- [x] Test staying in Codex while Neon makes the next assignment. Separately enter Antigravity, attach to the same run, and verify an informed continuation without a second execution.
+- [x] Switch to a different profile for a new review. Verify the earlier native session remains linked only to the original profile.
 
 **Gate:** `uv run pytest tests/test_handover.py -q` passes. Test handover during active work, duplicate requests, a failed acknowledgement and returning leadership to the original agent.
 
