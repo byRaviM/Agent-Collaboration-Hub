@@ -121,12 +121,12 @@ Files: service, transport, cli, mcp_server and policy. Tests: `tests/test_transp
 
 Files: process, codex and antigravity adapters. Tests: `tests/test_process.py`, `tests/test_codex.py`, `tests/test_antigravity.py`, `tests/live/test_sessions.py`.
 
-- [ ] Launch verified executables with argument arrays and a restricted environment. Prefer stdin for prompts. Handle split event lines, non-ASCII text, stderr noise, large output, nonzero exits and missing final events.
-- [ ] For Codex, parse `codex exec --json` events and retain the thread ID. Resume with `codex exec resume <SESSION_ID>` using the locally verified options. Check inherited workspace and permissions before every resume.
-- [ ] For Antigravity, request JSON output and retain `conversation_id`. Resume with `--conversation <ID>`. Pin the selected Neon identifier from the local model list. Defer a long-lived streaming process until measurements justify it.
-- [ ] Translate authentication, quota, denied permission, invalid model, lost session and transport failure into distinct results. Do not treat exit code zero with empty output as success.
-- [ ] Verify cancellation terminates only the owned child process tree. Keep interrupted work available for inspection.
-- [ ] Run the same adapter contract suite against recorded events and the fake. Then run the opt-in recall test in each direction using the intended accounts.
+- [x] Launch verified executables with argument arrays and a restricted environment. Prefer stdin for prompts. Handle split event lines, non-ASCII text, stderr noise, large output, nonzero exits and missing final events.
+- [x] For Codex, parse `codex exec --json` events and retain the thread ID. Resume with `codex exec resume <SESSION_ID>` using the locally verified options. Check inherited workspace and permissions before every resume.
+- [x] For Antigravity, request JSON output and retain `conversation_id`. Resume with `--conversation <ID>`. Pin the selected Neon identifier from the local model list. Defer a long-lived streaming process until measurements justify it.
+- [x] Translate authentication, quota, denied permission, invalid model, lost session and transport failure into distinct results. Do not treat exit code zero with empty output as success.
+- [x] Verify cancellation terminates only the owned child process tree. Keep interrupted work available for inspection.
+- [x] Run the same adapter contract suite against recorded events and the fake. Then run the opt-in recall test in each direction using the intended accounts.
 
 **Gate:** `uv run pytest tests/test_process.py tests/test_codex.py tests/test_antigravity.py -q` passes offline. `uv run pytest tests/live/test_sessions.py -m live -q` demonstrates correct session isolation and model selection on the target machine. Live tests consume allowance.
 
