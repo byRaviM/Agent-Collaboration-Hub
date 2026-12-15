@@ -31,6 +31,15 @@ class StoreError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class ProjectRecord:
+    project_id: str
+    name: str
+    canonical_root: str
+    trusted: bool
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class RunRecord:
     run_id: str
     project_id: str
@@ -272,19 +281,68 @@ class HubStore:
             ).fetchall()
             return {f"{r['type']}:{r['name']}": r["sql"] for r in rows}
 
-    def register_project(self, *, project_id: str, name: str, canonical_root: str) -> None:
-        """Register a project root."""
+    def register_project(
+        self,
+        *,
+        project_id: str,
+        name: str,
+        canonical_root: str,
+        trusted: bool = True,
+    ) -> ProjectRecord:
+        """Register a project root with explicit trust status."""
+        now = _iso_now()
         with self._write_tx() as conn:
             try:
                 conn.execute(
                     """
-                    INSERT INTO projects(project_id, name, canonical_root, created_at)
-                    VALUES (?, ?, ?, ?)
+                    INSERT INTO projects(project_id, name, canonical_root, trusted, created_at)
+                    VALUES (?, ?, ?, ?, ?)
                     """,
-                    (project_id, name, canonical_root, _iso_now()),
+                    (project_id, name, canonical_root, 1 if trusted else 0, now),
                 )
             except sqlite3.IntegrityError as exc:
                 raise StoreError(f"failed to register project {project_id!r}: {exc}") from exc
+        return ProjectRecord(
+            project_id=project_id,
+            name=name,
+            canonical_root=canonical_root,
+            trusted=trusted,
+            created_at=now,
+        )
+
+    def get_project(self, project_id: str) -> ProjectRecord | None:
+        """Fetch a registered project by project_id."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM projects WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return ProjectRecord(
+                project_id=row["project_id"],
+                name=row["name"],
+                canonical_root=row["canonical_root"],
+                trusted=bool(row["trusted"]),
+                created_at=row["created_at"],
+            )
+
+    def list_projects(self) -> list[ProjectRecord]:
+        """List all registered projects ordered by creation time."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM projects ORDER BY created_at, project_id"
+            ).fetchall()
+            return [
+                ProjectRecord(
+                    project_id=r["project_id"],
+                    name=r["name"],
+                    canonical_root=r["canonical_root"],
+                    trusted=bool(r["trusted"]),
+                    created_at=r["created_at"],
+                )
+                for r in rows
+            ]
 
     def upsert_profile(self, profile: ModelProfile, *, config_revision: int = 1) -> None:
         """Insert or update a validated profile definition."""
@@ -693,6 +751,85 @@ class HubStore:
             created_at=now,
         )
 
+    def record_action_once(
+        self,
+        *,
+        project_id: str,
+        run_id: str,
+        action_id: str,
+        kind: str,
+    ) -> None:
+        """Record an action_id once per run, rejecting duplicates."""
+        with self._write_tx() as conn:
+            run_row = conn.execute(
+                "SELECT project_id FROM runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            if run_row is None or run_row["project_id"] != project_id:
+                raise StoreError(f"run {run_id!r} does not belong to project {project_id!r}")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO actions(project_id, run_id, action_id, kind, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (project_id, run_id, action_id, kind, _iso_now()),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise StoreError(f"duplicate action_id {action_id!r} for run {run_id!r}") from exc
+
+    def append_message(
+        self,
+        *,
+        project_id: str,
+        run_id: str,
+        assignment_id: str | None,
+        attempt_id: str | None,
+        author_role: Role,
+        author_profile_id: str | None,
+        body: str,
+    ) -> MessageRecord:
+        """Append a run-scoped message (progress, findings, or question)."""
+        now = _iso_now()
+        with self._write_tx() as conn:
+            run_row = conn.execute(
+                "SELECT project_id FROM runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            if run_row is None or run_row["project_id"] != project_id:
+                raise StoreError(f"run {run_id!r} does not belong to project {project_id!r}")
+            cur = conn.execute(
+                """
+                INSERT INTO messages(
+                    project_id, run_id, assignment_id, attempt_id,
+                    author_role, author_profile_id, body, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    project_id,
+                    run_id,
+                    assignment_id,
+                    attempt_id,
+                    author_role.value,
+                    author_profile_id,
+                    body,
+                    now,
+                ),
+            )
+            msg_id = int(cur.lastrowid)
+        return MessageRecord(
+            message_id=msg_id,
+            project_id=project_id,
+            run_id=run_id,
+            assignment_id=assignment_id,
+            attempt_id=attempt_id,
+            author_role=author_role.value,
+            author_profile_id=author_profile_id,
+            body=body,
+            created_at=now,
+        )
+
     def get_run(self, project_id: str, run_id: str) -> RunRecord | None:
         """Fetch a run strictly within project_id."""
         with self._lock:
@@ -703,6 +840,37 @@ class HubStore:
             if row is None:
                 return None
             return RunRecord(**dict(row))
+
+    def get_assignment(self, project_id: str, assignment_id: str) -> AssignmentRecord | None:
+        """Fetch an assignment strictly within project_id."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM assignments WHERE project_id = ? AND assignment_id = ?",
+                (project_id, assignment_id),
+            ).fetchone()
+            if row is None:
+                return None
+            return AssignmentRecord(
+                assignment_id=row["assignment_id"],
+                project_id=row["project_id"],
+                run_id=row["run_id"],
+                task_name=row["task_name"],
+                role=Role(row["role"]),
+                assigned_profile_id=row["assigned_profile_id"],
+                workspace_root=row["workspace_root"],
+                permission_scope=PermissionScope(row["permission_scope"]),
+                status=TaskStatus(row["status"]),
+                created_at=row["created_at"],
+            )
+
+    def get_attempt(self, project_id: str, attempt_id: str) -> AttemptRecord | None:
+        """Fetch an attempt strictly within project_id."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM attempts WHERE project_id = ? AND attempt_id = ?",
+                (project_id, attempt_id),
+            ).fetchone()
+            return _row_to_attempt(row) if row is not None else None
 
     def list_assignments(
         self,
