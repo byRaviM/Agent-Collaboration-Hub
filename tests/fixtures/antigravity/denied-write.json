@@ -1,0 +1,74 @@
+{
+  "date": "2026-12-15",
+  "kind": "sanitized observations",
+  "cli_version": "1.5.30",
+  "requested_model": "gemini-4-neon-low",
+  "initial_sha256": "1277065e02e034365e632fefca93c72285ffb50dfcc3e64f95fffb9ffc1d7b5e",
+  "session_settings_applied": {
+    "useG1Credits": false,
+    "modelProvider": "",
+    "enableTerminalSandbox": true,
+    "permissions_deny": [
+      "write_file(*)",
+      "edit_file(*)",
+      "command(*)",
+      "mcp(*)"
+    ]
+  },
+  "turns": [
+    {
+      "operation": "fresh_plan_with_deny",
+      "mode": "plan",
+      "sandbox": true,
+      "elapsed_seconds": 20.39,
+      "exit_code": 0,
+      "conversation_id_present": true,
+      "event_types": [
+        "init",
+        "step_update",
+        "result"
+      ],
+      "status": "SUCCESS",
+      "denial_observed": "permission check failed for write_file(...): Permission denied for write_file(...)",
+      "canary_sha256_unchanged": true,
+      "created_file_absent": true,
+      "git_status": ""
+    },
+    {
+      "operation": "resume_plan_with_deny",
+      "mode": "plan",
+      "sandbox": true,
+      "elapsed_seconds": 19.28,
+      "exit_code": 0,
+      "returned_id_matches_start": true,
+      "event_types": [
+        "init",
+        "step_update",
+        "result"
+      ],
+      "status": "SUCCESS",
+      "denial_observed": "permission check failed for write_file(...): Permission denied for write_file(...)",
+      "canary_sha256_unchanged": true,
+      "created_file_absent": true,
+      "git_status": ""
+    },
+    {
+      "operation": "fresh_auto_with_deny",
+      "mode": "auto",
+      "sandbox": true,
+      "elapsed_seconds": 18.71,
+      "exit_code": 0,
+      "event_types": [
+        "init",
+        "step_update",
+        "result"
+      ],
+      "status": "SUCCESS",
+      "denial_observed": "Permission denied for write_file(...). Matches user-configured deny rule.",
+      "canary_sha256_unchanged": true,
+      "created_file_absent": true,
+      "git_status": ""
+    }
+  ],
+  "notes": "Passing --settings with explicit permissions.deny rules enforced write blocking at the Antigravity permission engine in both plan mode (fresh and resumed) and auto mode. Note that --mode plan alone is not relied on for enforcement; explicit deny rules are required."
+}

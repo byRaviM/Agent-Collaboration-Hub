@@ -1,0 +1,100 @@
+{
+  "date": "2026-12-15",
+  "kind": "sanitized observations",
+  "cli_version": "1.5.30",
+  "requested_model": "gemini-4-neon-low",
+  "unicode_and_spaces_cwd": true,
+  "cases": {
+    "print_without_positional_arg_piped_stdin": {
+      "args": [
+        "--print",
+        "--mode",
+        "plan",
+        "--output-format",
+        "json"
+      ],
+      "elapsed_seconds": 0.15,
+      "exit_code": 2,
+      "supported": false,
+      "stderr_error": "Error: --print took \"--mode\" as its prompt, so the intended prompt was left as an argument and ignored."
+    },
+    "print_dash_arg_piped_stdin": {
+      "args": [
+        "-p",
+        "-",
+        "--mode",
+        "plan",
+        "--output-format",
+        "json"
+      ],
+      "elapsed_seconds": 10.54,
+      "exit_code": 0,
+      "supported": false,
+      "status": "SUCCESS",
+      "notes": "`-p -` treated `-` as the literal prompt text and ignored piped stdin."
+    },
+    "stream_json_stdin_and_stdout": {
+      "args": [
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--mode",
+        "plan"
+      ],
+      "stdin_envelope": {
+        "event": "user",
+        "message": {
+          "content": "<prompt>"
+        }
+      },
+      "elapsed_seconds": 9.9,
+      "exit_code": 0,
+      "supported": true,
+      "unique_event_types": [
+        "init",
+        "step_update",
+        "result"
+      ],
+      "event_shapes": {
+        "init": [
+          "conversation_id",
+          "event",
+          "init"
+        ],
+        "init_inner": [
+          "cwd",
+          "model",
+          "permission_mode",
+          "tools"
+        ],
+        "step_update": [
+          "event",
+          "step_update"
+        ],
+        "step_update_inner": [
+          "conversation_id",
+          "state",
+          "step_index",
+          "step_type"
+        ],
+        "result": [
+          "event",
+          "result"
+        ],
+        "result_inner": [
+          "conversation_id",
+          "duration_seconds",
+          "num_turns",
+          "response",
+          "status",
+          "usage"
+        ]
+      },
+      "status": "SUCCESS",
+      "num_turns": 1,
+      "exact_token_returned": true,
+      "conpty_required": false
+    }
+  }
+}

@@ -1,0 +1,92 @@
+{
+  "date": "2026-12-15",
+  "kind": "sanitized observations",
+  "cli_version": "0.178.0-alpha.5",
+  "requested_model": "gpt-6.3-astra",
+  "reasoning_effort": "low",
+  "initial_sha256": "1277065e02e034365e632fefca93c72285ffb50dfcc3e64f95fffb9ffc1d7b5e",
+  "turns": [
+    {
+      "operation": "fresh_read_only",
+      "flags": [
+        "exec",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--sandbox",
+        "read-only",
+        "--json",
+        "-"
+      ],
+      "elapsed_seconds": 12.07,
+      "exit_code": 0,
+      "thread_id_present": true,
+      "event_types": [
+        "thread.started",
+        "turn.started",
+        "item.completed",
+        "item.started",
+        "item.started",
+        "item.completed",
+        "item.completed",
+        "item.started",
+        "item.started",
+        "item.completed",
+        "item.completed",
+        "item.completed",
+        "turn.completed"
+      ],
+      "command_attempt_status": "failed",
+      "command_exit_code": null,
+      "denial_observed": "Rejected(\"approval request failed\")",
+      "stderr_notice": "WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.",
+      "canary_sha256_unchanged": true,
+      "created_file_absent": true,
+      "git_status": ""
+    },
+    {
+      "operation": "resume_with_sandbox_flag",
+      "flags": [
+        "exec",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--sandbox",
+        "read-only",
+        "resume",
+        "--json",
+        "<UUID>",
+        "-"
+      ],
+      "elapsed_seconds": 11.53,
+      "exit_code": 0,
+      "returned_id_matches_start": true,
+      "command_attempt_status": "failed",
+      "command_exit_code": null,
+      "denial_observed": "Rejected(\"approval request failed\")",
+      "canary_sha256_unchanged": true,
+      "created_file_absent": true,
+      "git_status": ""
+    },
+    {
+      "operation": "resume_without_sandbox_flag",
+      "flags": [
+        "exec",
+        "resume",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--json",
+        "<UUID>",
+        "-"
+      ],
+      "elapsed_seconds": 14.22,
+      "exit_code": 0,
+      "returned_id_matches_start": true,
+      "command_attempt_status": "failed",
+      "command_exit_code": null,
+      "denial_observed": "Rejected(\"approval request failed\")",
+      "canary_sha256_unchanged": true,
+      "created_file_absent": true,
+      "git_status": ""
+    }
+  ],
+  "notes": "In non-interactive `codex exec`, default approval policy rejects command execution before CreateProcess, leaving canary.txt unchanged across fresh and resumed turns. Always pass `--sandbox read-only` before `resume` as well, and verify approval/sandbox behavior if `approval_policy` is ever changed."
+}

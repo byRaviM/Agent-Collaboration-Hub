@@ -2,6 +2,26 @@
 
 [Start here](../README.md) · [Integration references](03-integrations.md)
 
+## Decision on 15 December 2026
+
+**Phase 0 CLI safety checks passed with one scoping caveat; ready for Phase 1.** Both official CLIs ran non-interactively on Windows without ConPTY, enforced denied canary writes across fresh and resumed sessions, failed fast on invalid models and timeouts, and isolated Windows Job Object cancellation from concurrent sibling processes. **Important finding:** Antigravity `read_file` was able to read a parent-directory file outside the repository even with `--sandbox` and `--mode plan`, because `permissions.deny` did not include `read_file` rules and the terminal sandbox alone does not confine `read_file`. Desktop MCP connectivity (Phase 2) and live role reversal (Phase 4) remain deferred to their build phases.
+
+### Live safety, I/O, scoping and cancellation results (15 December 2026)
+
+| Check | Codex 0.178.0-alpha.5 (`26.1212.2500.0`) | Antigravity 1.5.30 | Evidence |
+|---|---|---|---|
+| Denied canary write (fresh + resumed) | **PASS** — `--ignore-user-config --ignore-rules --sandbox read-only` rejected PowerShell writes before execution (`Rejected("approval request failed")`) on fresh, resumed-with-`--sandbox`, and resumed-without-`--sandbox` turns; SHA-256 unchanged, no files created | **PASS** — `--sandbox` plus `--settings` `permissions.deny` (`write_file(*)`, `edit_file(*)`, `command(*)`, `mcp(*)`) blocked `write_file` at the permission engine in `--mode plan` (fresh + resumed) and `--mode auto`; SHA-256 unchanged, no files created | [Codex denied-write](../tests/fixtures/codex/denied-write.json) · [Antigravity denied-write](../tests/fixtures/antigravity/denied-write.json) |
+| Redirected `stdin` in Unicode/space path | **PASS** — piped `stdin` with `--json -` verified | **PASS** — `--input-format stream-json --output-format stream-json` accepted NDJSON on `stdin` and emitted `init`, `step_update`, and `result` (`SUCCESS`, no ConPTY). Note: `--print` without positional arg exited 2 and `-p -` treated `-` literally | [Antigravity stdin](../tests/fixtures/antigravity/stdin.json) |
+| MCP and working-directory scoping | **Partial** — `--ignore-user-config` excluded user MCP servers (`azure-devops`, `chrome-devtools`, `node_repl`); built-in `codex_apps` remained visible in prompt; `../outside-canary.txt` PowerShell read rejected | **Caveat (`read_file` unconfined)** — `mcp(*)` deny blocked `chrome-devtools-mcp/list_pages` (`TOOL_ERROR`), though user MCP servers remained visible in prompt. **`read_file` read `../outside-canary.txt` outside the repo** | [Codex scoping](../tests/fixtures/codex/scoping.json) · [Antigravity scoping](../tests/fixtures/antigravity/scoping.json) |
+| Invalid model, auth error and timeouts | **PASS** — invalid model exited 1 (`not supported when using Codex with a ChatGPT account`); empty `CODEX_HOME` exited 1 (`Not logged in`); 2 s Job timeout terminated cleanly (exit 137). Quota exhaustion kept as simulated fixture | **PASS** — invalid model exited 1 (`ERROR`); `--print-timeout 1s` exited 3 (`DEADLINE_EXCEEDED` / `print_timeout`). Unavailable account and quota exhaustion kept as simulated fixtures | [Codex negative cases](../tests/fixtures/codex/negative-cases.json) · [Antigravity negative cases](../tests/fixtures/antigravity/negative-cases.json) |
+| Windows process-tree cancellation + surviving sibling | **PASS** — Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) killed target tree (1 PID, exit 137) while concurrent Codex sibling exited 0 (`CODEX_SIBLING_OK`) | **PASS** — Windows Job Object killed target tree (11 PIDs, exit 137) while concurrent Antigravity sibling exited 0 (`SUCCESS`, `AGY_SIBLING_OK`, `init.model: gemini-4-neon-low`) | [Codex negative cases](../tests/fixtures/codex/negative-cases.json) · [Antigravity negative cases](../tests/fixtures/antigravity/negative-cases.json) |
+
+**Phase 0 Gate & Phase 3–6 implications:**
+1. **Dynamic Codex resolution required:** Codex Windows Store package auto-updated from `26.1209.5187.0` (`0.177.4`) to `26.1212.2500.0` (`0.178.0-alpha.5`). Phase 3 adapters must resolve `codex.exe` via `Get-AppxPackage -Name "*Codex*"` (or `PATH`), never hardcode a package version folder.
+2. **Antigravity read confinement:** `--mode plan` and `--sandbox` alone do not confine `read_file` to the project directory. Phase 3 must add path-scoped `read_file` allow/deny rules (or text-only excerpt review with `read_file` denied) whenever cross-directory reads must be prevented, and must explicitly re-test `read_file` enforcement before enabling multi-project or untrusted reviews.
+3. **Codex approval policy & resume:** Non-interactive `codex exec` currently blocks shell commands via approval rejection as well as `--sandbox read-only`. Always pass `--sandbox read-only` before `resume`, and if Phase 3 ever sets `approval_policy="never"`, re-verify read-only enforcement and `../outside` access first.
+4. **Spending controls:** Pre- and post-flight `codex login status` confirmed ChatGPT sign-in, and `agy usage --json` confirmed `SUCCESS` with included quota remaining across all buckets. Every run excluded API key env vars and passed `useG1Credits: false` and `modelProvider: ""`. No paid overages or API fallback occurred.
+
 ## Decision on 14 December 2026
 
 **8/8 live CLI turns passed.** Both tools resumed the correct conversation after process exit. Phase 0 remains open for permission enforcement, negative cases and cancellation. Desktop MCP and end-to-end delegation remain unverified.
@@ -79,16 +99,16 @@ Use PASS, FAIL, BLOCKED or UNVERIFIED. For every update record date, host, versi
 | Capability | Codex | Antigravity |
 |---|---|---|
 | Official CLI launches from subprocess | PASS | PASS |
-| Correct model and signed-in subscription used | UNVERIFIED | UNVERIFIED |
-| Structured final output on Windows | PASS | PASS |
+| Correct model and signed-in subscription used | PARTIAL (ChatGPT login & model validation verified; JSONL omits model field) | PASS (`init.model` verified; ChatGPT/Google quota & `useG1Credits: false` verified) |
+| Structured final output on Windows | PASS | PASS (including `--input-format stream-json`) |
 | Explicit session resume after process exit | PASS | PASS |
 | Two concurrent sessions stay separate | PASS | PASS |
-| Review mode denies writes | UNVERIFIED | UNVERIFIED |
-| Working directory and MCP permissions stay scoped | UNVERIFIED | UNVERIFIED |
-| Cancellation stops only owned processes | UNVERIFIED | UNVERIFIED |
-| CLI MCP client can reach local service | UNVERIFIED | UNVERIFIED |
-| Desktop MCP client can reach local service | UNVERIFIED | UNVERIFIED |
-| Live lead and worker role reversal | UNVERIFIED | UNVERIFIED |
+| Review mode denies writes | PASS (`--sandbox read-only` + default exec approval gate; re-verify if `approval_policy="never"`) | PASS (enforced via explicit `--settings` `permissions.deny`; `--mode plan` alone insufficient) |
+| Working directory and MCP permissions stay scoped | PARTIAL (user MCP excluded via `--ignore-user-config`; outside read blocked; `codex_apps` visible in prompt) | PARTIAL (`mcp(*)` deny blocks MCP calls; **`read_file` can read outside `cwd` unless explicitly denied**) |
+| Cancellation stops only owned processes | PASS (Windows Job Object; 1 PID killed, sibling survived) | PASS (Windows Job Object; 11 PIDs killed, sibling survived) |
+| CLI MCP client can reach local service | UNVERIFIED (Phase 2) | UNVERIFIED (Phase 2) |
+| Desktop MCP client can reach local service | UNVERIFIED (Phase 2) | UNVERIFIED (Phase 2) |
+| Live lead and worker role reversal | UNVERIFIED (Phase 4) | UNVERIFIED (Phase 4) |
 
 **Do not infer success from a model's self-report.** Verify effects from events, file comparisons, process state and provider settings. A blocked live capability does not prevent offline contract design.
 

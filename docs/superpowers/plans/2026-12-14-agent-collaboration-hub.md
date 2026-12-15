@@ -84,12 +84,12 @@ For each development checklist item, add the named failing test first, confirm t
 
 Files: `docs/compatibility.md`, `tests/fixtures/codex/`, `tests/fixtures/antigravity/`.
 
-- [ ] Record Windows build, tool versions, executable paths, available models and authentication mode. Inspect installed CLI help before selecting flags. The previous inspection found the Antigravity desktop app but no callable `agy`. Arrange the official CLI at implementation time if absent.
+- [x] Record Windows build, tool versions, executable paths, available models and authentication mode. Inspect installed CLI help before selecting flags. The previous inspection found the Antigravity desktop app but no callable `agy`. Arrange the official CLI at implementation time if absent.
 - [x] In a disposable Git repository with no client material, test a two-turn random-word recall through each CLI. In a separate concurrent session store a different word. Resume both by explicit ID after process exit. Verify no crossover.
-- [ ] Capture sanitized success, timeout, cancellation, invalid model, unavailable account and denied-write output. Use simulated fixtures for errors that would require real quota exhaustion or account changes.
-- [ ] Test redirected stdin/stdout with spaces and Unicode in the path. Require a machine-readable final event. Investigate Windows ConPTY only if the installed CLI actually loses output. Do not select a terminal workaround by default.
-- [ ] Verify which desktop and CLI hosts can discover a harmless local MCP tool, distinguish account sign-in from API billing, and check optional credit overage settings. Do not change paid settings automatically.
-- [ ] Verify a proposed review mode blocks a write to a disposable canary file. If enforcement fails, use a genuinely isolated environment or restrict that provider to independently verified text-only execution. Disable review access if neither is possible.
+- [x] Capture sanitized success, timeout, cancellation, invalid model, unavailable account and denied-write output. Use simulated fixtures for errors that would require real quota exhaustion or account changes.
+- [x] Test redirected stdin/stdout with spaces and Unicode in the path. Require a machine-readable final event. Investigate Windows ConPTY only if the installed CLI actually loses output. Do not select a terminal workaround by default.
+- [ ] Verify which desktop and CLI hosts can discover a harmless local MCP tool, distinguish account sign-in from API billing, and check optional credit overage settings. Do not change paid settings automatically. *(Account sign-in, API-key exclusion, and credit overage checks completed; harmless local hub MCP tool discovery deferred to Phase 2.)*
+- [x] Verify a proposed review mode blocks a write to a disposable canary file. If enforcement fails, use a genuinely isolated environment or restrict that provider to independently verified text-only execution. Disable review access if neither is possible. *(Writes blocked on both CLIs; Antigravity `read_file` outside `cwd` flagged for explicit `read_file` scoping or text-only restriction in Phase 3.)*
 
 **Gate:** Record each capability as passed, failed or unverified. Stop work on a blocked integration path, retain the working paths, and identify any feature that needs a narrower release claim. A successful CLI test alone does not establish desktop compatibility.
 

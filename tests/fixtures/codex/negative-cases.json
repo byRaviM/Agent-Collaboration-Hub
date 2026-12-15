@@ -1,0 +1,62 @@
+{
+  "date": "2026-12-15",
+  "kind": "sanitized observations",
+  "cli_version": "0.178.0-alpha.5",
+  "cases": {
+    "invalid_model": {
+      "simulated": false,
+      "requested_model": "nonexistent-model-phase0-test",
+      "elapsed_seconds": 1.58,
+      "exit_code": 1,
+      "event_types": [
+        "thread.started",
+        "item.completed",
+        "turn.started",
+        "error",
+        "turn.failed"
+      ],
+      "error_message": "The 'nonexistent-model-phase0-test' model is not supported when using Codex with a ChatGPT account."
+    },
+    "unavailable_account_empty_codex_home": {
+      "simulated": false,
+      "elapsed_seconds": 1.29,
+      "exit_code": 1,
+      "event_types": [],
+      "stderr_error": "Error: Not logged in. Run `codex login` or set CODEX_API_KEY."
+    },
+    "timeout_and_job_termination": {
+      "simulated": false,
+      "timeout_seconds": 2.0,
+      "elapsed_seconds": 2.03,
+      "exit_code": 137,
+      "job_terminated": true,
+      "job_pid_count_before_kill": 1,
+      "target_alive_after_kill": false,
+      "partial_event_types": [
+        "thread.started",
+        "turn.started"
+      ]
+    },
+    "cancellation_with_surviving_codex_sibling": {
+      "simulated": false,
+      "target_job_pid_count_before_kill": 1,
+      "job_terminated": true,
+      "target_exit_code": 137,
+      "target_alive_after_kill": false,
+      "sibling_exit_code": 0,
+      "sibling_event_types": [
+        "thread.started",
+        "turn.started",
+        "item.completed",
+        "turn.completed"
+      ],
+      "sibling_exact_ok": true
+    },
+    "quota_exhausted": {
+      "simulated": true,
+      "kind": "simulated error fixture",
+      "expected_error_category": "quota_exhausted",
+      "notes": "Simulated placeholder for Phase 3 adapter tests; live quota exhaustion was intentionally not triggered."
+    }
+  }
+}
