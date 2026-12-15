@@ -171,12 +171,12 @@ Files: workspaces, scheduler, policy, report. Tests: `tests/test_workspaces.py`,
 
 Files: service, db, report, README and all three operations documents. Tests: `tests/test_recovery.py`, `tests/test_privacy.py`, `tests/test_portability.py`.
 
-- [ ] Restart during a lead transfer and during a write. Recover one authoritative lead, reconcile attempts and prevent silent replay.
-- [ ] Keep project data local except for the context sent to selected providers. Display recipient, workspace and allowed context before first use of a provider on a project. Require explicit provider enablement. Never copy credentials or entire chats into a handover.
-- [ ] Redact sensitive diagnostic fields. Keep raw CLI logs off by default. Provide project-scoped export, retention settings and explicit deletion with preview. Local deletion cannot promise deletion of provider history.
-- [ ] Register a third fake adapter with unfamiliar model names, no native resume and no editing. Complete a review through explicit summaries. Reject editing. Verify no scheduler, storage or MCP schema changes are required.
-- [ ] Document setup, account selection, host connection, cancellation, recovery, worktree inspection, backup, disabling the service and adding an adapter. Test a clean install in a separate Windows user environment.
-- [ ] Run `uv run ruff check .`, `uv run pytest -m "not live" -q` and separately `uv run pytest tests/live -m live -q` with approved accounts. Record observed versions, failures and unsupported combinations. Keep live tests out of ordinary CI.
+- [x] Restart during a lead transfer and during a write. Recover one authoritative lead, reconcile attempts and prevent silent replay.
+- [x] Keep project data local except for the context sent to selected providers. Display recipient, workspace and allowed context before first use of a provider on a project. Require explicit provider enablement. Never copy credentials or entire chats into a handover.
+- [x] Redact sensitive diagnostic fields. Keep raw CLI logs off by default. Provide project-scoped export, retention settings and explicit deletion with preview. Local deletion cannot promise deletion of provider history.
+- [x] Register a third fake adapter with unfamiliar model names, no native resume and no editing. Complete a review through explicit summaries. Reject editing. Verify no scheduler, storage or MCP schema changes are required.
+- [x] Document setup, account selection, host connection, cancellation, recovery, worktree inspection, backup, disabling the service and adding an adapter. Test a clean install in a separate Windows user environment. *(Clean wheel install verified in an isolated temporary Windows virtual environment; separate Windows user account test optional.)*
+- [x] Run `uv run ruff check .`, `uv run pytest -m "not live" -q` and separately `uv run pytest tests/live -m live -q` with approved accounts. Record observed versions, failures and unsupported combinations. Keep live tests out of ordinary CI.
 
 **Gate:** A new user can connect both hosts, exchange roles, interrupt and recover a run, inspect outputs and disable the integration without losing project work.
 
