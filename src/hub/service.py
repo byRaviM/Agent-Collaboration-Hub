@@ -112,6 +112,7 @@ class HubService:
         )
         self._active_jobs: dict[str, tuple[str, Future[Any]]] = {}
         self._pipe_server = NamedPipeServer(self._pipe_name, self._handle_rpc)
+        self._stop_event = threading.Event()
         self._stopped = False
 
     @property
@@ -136,11 +137,14 @@ class HubService:
 
     def start(self) -> None:
         """Start the background async worker loop, named-pipe server, and metadata files."""
-        self._loop_thread.start()
-        self._pipe_server.start()
         meta_path = self._state_dir / "service.meta.json"
         token_path = self._state_dir / "service.token"
+        if meta_path.exists():
+            meta_path.unlink()
         token_path.write_text(self._auth_token, encoding="utf-8")
+
+        self._loop_thread.start()
+        self._pipe_server.start()
         meta_path.write_text(
             json.dumps(
                 {
@@ -185,6 +189,11 @@ class HubService:
         self._store.close()
         if self._instance_lock is not None:
             self._instance_lock.release()
+        self._stop_event.set()
+
+    def wait_until_stopped(self, timeout: float | None = None) -> bool:
+        """Block until the service is stopped."""
+        return self._stop_event.wait(timeout=timeout)
 
     def _authenticate(self, token: str | None) -> ClientPrincipal:
         if not token:
