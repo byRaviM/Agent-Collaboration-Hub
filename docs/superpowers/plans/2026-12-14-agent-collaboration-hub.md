@@ -109,11 +109,11 @@ Files: package metadata, config, contracts, db, initial migration, base adapter 
 
 Files: service, transport, cli, mcp_server and policy. Tests: `tests/test_transport.py`, `tests/test_mcp.py`, `tests/test_policy.py`.
 
-- [ ] Start two clients simultaneously. Confirm a single service owns the database and both see the same run.
-- [ ] Add project registration by canonical root and explicit trust. Reject unregistered paths, directory traversal, junction escapes and cross-project references.
-- [ ] Connect each MCP operation to the service. Return a job ID quickly for long tasks. Keep diagnostic logs off MCP stdout.
-- [ ] Restrict worker operations and reject forged role labels, stale leadership generations, duplicate actions and requests to delegate recursively. Do not pass an unrestricted parent MCP configuration to child agents.
-- [ ] Disconnect one client mid-job. Confirm the other can inspect progress and cancel the job.
+- [x] Start two clients simultaneously. Confirm a single service owns the database and both see the same run.
+- [x] Add project registration by canonical root and explicit trust. Reject unregistered paths, directory traversal, junction escapes and cross-project references.
+- [x] Connect each MCP operation to the service. Return a job ID quickly for long tasks. Keep diagnostic logs off MCP stdout.
+- [x] Restrict worker operations and reject forged role labels, stale leadership generations, duplicate actions and requests to delegate recursively. Do not pass an unrestricted parent MCP configuration to child agents.
+- [x] Disconnect one client mid-job. Confirm the other can inspect progress and cancel the job.
 
 **Gate:** `uv run pytest tests/test_transport.py tests/test_mcp.py tests/test_policy.py -q` passes. Concurrent client startup does not split state.
 
