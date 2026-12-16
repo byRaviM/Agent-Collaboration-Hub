@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -68,7 +70,7 @@ def test_handover_during_active_worker_fences_old_lead_and_delivers_once(tmp_pat
     )
     ad_b.queue_outcome(
         "ho-ack-1",
-        FakeTurnSpec(answer="ACK: Taking lead at generation 2 with active worker tracked."),
+        FakeTurnSpec(answer="  ACK: Taking lead at generation 2 with active worker tracked.\n"),
     )
     ad_a.queue_outcome(
         "ho-ack-return",
@@ -124,6 +126,7 @@ def test_handover_during_active_worker_fences_old_lead_and_delivers_once(tmp_pat
             ack_attempt_id="ho-ack-1",
         )
         assert ho1["status"] == "committed"
+        assert ho1["ack_message"] == "ACK: Taking lead at generation 2 with active worker tracked."
         assert ho1["lead_profile_id"] == "lead-b"
         assert ho1["leadership_generation"] == 2
         snap = ho1["snapshot"]
@@ -213,28 +216,20 @@ def test_handover_during_active_worker_fences_old_lead_and_delivers_once(tmp_pat
         service.stop()
 
 
-async def test_failed_acknowledgement_retains_original_lead_and_records_reason(
-    tmp_path: Path,
-) -> None:
-    db_path = tmp_path / "fail_ack.sqlite"
-    root = tmp_path / "repo"
-    root.mkdir()
+@pytest.fixture
+def handover_setup(tmp_path: Path) -> Iterator[tuple[HubStore, HandoverManager, FakeAdapter]]:
     profs = _profiles()
-    ad_a = FakeAdapter(adapter_id="adapter-a", available_models=("model-a1", "model-a2"))
-    ad_b = FakeAdapter(adapter_id="adapter-b", available_models=("model-b1",))
-    ad_b.queue_outcome(
-        "ho-fail-ack",
-        FakeTurnSpec(
-            mode="failed",
-            error_category=ErrorCategory.TIMEOUT,
-            error_message="proposed lead timed out before acknowledging",
-        ),
-    )
-
-    with HubStore(db_path) as store:
-        store.register_project(project_id="p1", name="P1", canonical_root=str(root), trusted=True)
-        for p in profs:
-            store.upsert_profile(p)
+    target = FakeAdapter(adapter_id="adapter-b", available_models=("model-b1",))
+    adapters = {
+        "adapter-a": FakeAdapter(adapter_id="adapter-a", available_models=("model-a1", "model-a2")),
+        "adapter-b": target,
+    }
+    with HubStore(tmp_path / "handover.sqlite") as store:
+        store.register_project(
+            project_id="p1", name="P1", canonical_root=str(tmp_path), trusted=True
+        )
+        for profile in profs:
+            store.upsert_profile(profile)
         store.create_run(
             run_id="r1",
             project_id="p1",
@@ -244,33 +239,115 @@ async def test_failed_acknowledgement_retains_original_lead_and_records_reason(
         )
         scheduler = HubScheduler(
             store=store,
-            adapters={"adapter-a": ad_a, "adapter-b": ad_b},
+            adapters=adapters,
             config=SchedulerConfig(max_requests_per_run=10),
         )
         mgr = HandoverManager(
             store=store,
             scheduler=scheduler,
-            adapters={"adapter-a": ad_a, "adapter-b": ad_b},
+            adapters=adapters,
             profiles={p.profile_id: p for p in profs},
         )
-        res = await mgr.transfer_leadership(
+        yield store, mgr, target
+
+
+def _assert_aborted(store: HubStore) -> None:
+    run = store.get_run("p1", "r1")
+    assert run is not None
+    assert run.lead_profile_id == "lead-a"
+    assert run.leadership_generation == 1
+    assert run.paused_for_handover is False
+    (proposal,) = store.list_handovers("p1", "r1")
+    assert proposal.status == "failed"
+    assert proposal.reason
+    assert not store.list_decisions("p1", run_id="r1")
+
+
+@pytest.mark.parametrize(
+    ("spec", "reason"),
+    [
+        (
+            FakeTurnSpec(
+                mode="failed",
+                error_category=ErrorCategory.TIMEOUT,
+                error_message="proposed lead timed out before acknowledging",
+            ),
+            "timed out",
+        ),
+        (FakeTurnSpec(answer="  REJECT: Missing context.  "), "Missing context"),
+        (FakeTurnSpec(answer="I need more context."), "ACK:"),
+        (FakeTurnSpec(answer="Not yet. ACK: perhaps later"), "ACK:"),
+        (FakeTurnSpec(answer="ack: wrong prefix"), "ACK:"),
+        (FakeTurnSpec(answer="ACK:  \n"), "ACK:"),
+        (FakeTurnSpec(answer=""), "ACK:"),
+    ],
+)
+async def test_failed_acknowledgement_retains_original_lead_and_records_reason(
+    tmp_path: Path,
+    handover_setup: tuple[HubStore, HandoverManager, FakeAdapter],
+    spec: FakeTurnSpec,
+    reason: str,
+) -> None:
+    store, mgr, target = handover_setup
+    target.queue_outcome("ho-fail-ack", spec)
+    res = await mgr.transfer_leadership(
+        project_id="p1",
+        run_id="r1",
+        to_profile_id="lead-b",
+        workspace_root=str(tmp_path),
+        idempotency_key="ho-fail-1",
+        ack_attempt_id="ho-fail-ack",
+    )
+    assert res["status"] == "failed"
+    assert res["lead_profile_id"] == "lead-a"
+    assert res["leadership_generation"] == 1
+    assert reason in res["reason"]
+    assert store.list_handovers("p1", "r1")[0].reason == res["reason"]
+    _assert_aborted(store)
+
+
+async def test_invalid_acknowledgement_request_does_not_leave_run_paused(
+    tmp_path: Path,
+    handover_setup: tuple[HubStore, HandoverManager, FakeAdapter],
+) -> None:
+    store, mgr, _ = handover_setup
+    res = await mgr.transfer_leadership(
+        project_id="p1",
+        run_id="r1",
+        to_profile_id="lead-b",
+        workspace_root=str(tmp_path),
+        idempotency_key="invalid-1",
+        timeout_seconds=0,
+    )
+    assert res["status"] == "failed"
+    assert "deadline_seconds" in res["reason"]
+    _assert_aborted(store)
+
+
+async def test_cancelling_acknowledgement_unpauses_run_and_propagates(
+    tmp_path: Path,
+    handover_setup: tuple[HubStore, HandoverManager, FakeAdapter],
+) -> None:
+    store, mgr, target = handover_setup
+    target.queue_outcome("slow-ack", FakeTurnSpec(delay_seconds=60, answer="ACK: Ready"))
+    task = asyncio.create_task(
+        mgr.transfer_leadership(
             project_id="p1",
             run_id="r1",
             to_profile_id="lead-b",
-            workspace_root=str(root),
-            idempotency_key="ho-fail-1",
-            ack_attempt_id="ho-fail-ack",
+            workspace_root=str(tmp_path),
+            idempotency_key="cancel-1",
+            ack_attempt_id="slow-ack",
         )
-        assert res["status"] == "failed"
-        assert res["lead_profile_id"] == "lead-a"
-        assert res["leadership_generation"] == 1
-        assert "timed out" in res["reason"]
-
-        run = store.get_run("p1", "r1")
-        assert run is not None
-        assert run.lead_profile_id == "lead-a"
-        assert run.leadership_generation == 1
-        assert run.paused_for_handover is False
+    )
+    await asyncio.sleep(0)  # Let the task run until the fake adapter waits.
+    run = store.get_run("p1", "r1")
+    assert run is not None and run.paused_for_handover
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    _assert_aborted(store)
+    assert "cancelled" in store.list_handovers("p1", "r1")[0].reason
 
 
 def test_cross_interface_attach_shows_state_without_duplicate_execution(tmp_path: Path) -> None:

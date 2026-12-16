@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import Mapping, Sequence
@@ -272,51 +273,44 @@ class HandoverManager:
             "handover snapshot (private reasoning from prior sessions was not transferred).\n\n"
             f"Handover snapshot JSON:\n{json.dumps(snapshot, indent=2)}\n\n"
             "If you accept leadership and acknowledge the active jobs and constraints, reply "
-            "concisely starting with `ACK:`. Otherwise reply starting with `REJECT:` and explain."
+            "with `ACK:` and a brief confirmation. Otherwise start with `REJECT:` and explain."
         )
-        ack_req = TurnRequest(
-            project_id=project_id,
-            run_id=run_id,
-            task_id=proposal.handover_id,
-            attempt_id=ack_id,
-            idempotency_key=f"idem-{ack_id}",
-            profile=target_profile,
-            workspace_root=workspace_root,
-            permission_scope=PermissionScope.READ_ONLY,
-            prompt=ack_prompt,
-            deadline_seconds=timeout_seconds,
-        )
+        reason: str | None = None
         try:
+            ack_req = TurnRequest(
+                project_id=project_id,
+                run_id=run_id,
+                task_id=proposal.handover_id,
+                attempt_id=ack_id,
+                idempotency_key=f"idem-{ack_id}",
+                profile=target_profile,
+                workspace_root=workspace_root,
+                permission_scope=PermissionScope.READ_ONLY,
+                prompt=ack_prompt,
+                deadline_seconds=timeout_seconds,
+            )
             ack_res = await self._scheduler.execute_turn(adapter, ack_req, resuming=False)
-        except Exception as exc:
-            reason = f"acknowledgement error: {exc}"
-            reverted = self._store.abort_handover(
+        except asyncio.CancelledError:
+            self._store.abort_handover(
                 project_id=project_id,
                 run_id=run_id,
                 handover_id=proposal.handover_id,
-                reason=reason,
+                reason="acknowledgement cancelled",
             )
-            return {
-                "handover_id": proposal.handover_id,
-                "status": "failed",
-                "deduplicated": False,
-                "lead_profile_id": reverted.lead_profile_id,
-                "leadership_generation": reverted.leadership_generation,
-                "snapshot": snapshot,
-                "reason": reason,
-            }
+            raise
+        except Exception as exc:
+            reason = f"acknowledgement error: {exc}"
+        else:
+            answer = ack_res.answer.strip()
+            prefix, _, confirmation = answer.partition(":")
+            if ack_res.status != TurnOutcomeStatus.COMPLETED:
+                reason = ack_res.error_message or f"proposed lead returned {ack_res.status.value}"
+            elif answer.upper().startswith("REJECT:"):
+                reason = answer
+            elif prefix != "ACK" or not confirmation.strip():
+                reason = "expected ACK: followed by a non-empty confirmation"
 
-        rejected = (
-            ack_res.status != TurnOutcomeStatus.COMPLETED
-            or not ack_res.answer.strip()
-            or ack_res.answer.strip().upper().startswith("REJECT:")
-        )
-        if rejected:
-            reason = (
-                ack_res.error_message
-                or ack_res.answer.strip()
-                or f"proposed lead returned {ack_res.status.value}"
-            )
+        if reason is not None:
             reverted = self._store.abort_handover(
                 project_id=project_id,
                 run_id=run_id,
@@ -339,7 +333,7 @@ class HandoverManager:
             handover_id=proposal.handover_id,
             expected_from_generation=proposal.from_generation,
             to_profile_id=to_profile_id,
-            ack_message=ack_res.answer.strip(),
+            ack_message=answer,
         )
         self._store.record_decision(
             decision_id=f"dec-{proposal.handover_id}",
@@ -349,7 +343,7 @@ class HandoverManager:
                 f"Leadership transferred to {to_profile_id} "
                 f"(gen {committed.leadership_generation})"
             ),
-            rationale=ack_res.answer.strip()[:300],
+            rationale=answer[:300],
             author_profile_id=to_profile_id,
         )
         return {
@@ -359,5 +353,5 @@ class HandoverManager:
             "lead_profile_id": committed.lead_profile_id,
             "leadership_generation": committed.leadership_generation,
             "snapshot": snapshot,
-            "ack_message": ack_res.answer.strip(),
+            "ack_message": answer,
         }
