@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Any
 
 from hub.contracts import (
@@ -25,6 +26,7 @@ from hub.contracts import (
 from hub.privacy import redact_structure
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
+_BUSY_TIMEOUT_MS = 5000
 
 
 class StoreError(ValueError):
@@ -223,7 +225,7 @@ class HubStore:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(
             self._db_path,
-            timeout=30.0,
+            timeout=0,  # WAL initialization owns the retry budget.
             # _write_tx owns BEGIN/COMMIT explicitly. In legacy mode, even with
             # isolation_level=None, executescript commits before running the SQL.
             autocommit=True,
@@ -231,13 +233,29 @@ class HubStore:
         )
         self._conn.row_factory = sqlite3.Row
         try:
+            self._enable_wal()
+            self._conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
             self._conn.execute("PRAGMA foreign_keys = ON")
-            self._conn.execute("PRAGMA busy_timeout = 5000")
-            self._conn.execute("PRAGMA journal_mode = WAL")
             self._migrate()
         except BaseException:
             self._conn.close()
             raise
+
+    def _enable_wal(self) -> None:
+        # Concurrent first opens can race on the journal-mode lock upgrade,
+        # which may bypass SQLite's busy handler. Retry only that pragma.
+        deadline = monotonic() + _BUSY_TIMEOUT_MS / 1000
+        while True:
+            try:
+                self._conn.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.OperationalError as exc:
+                # The low byte identifies the primary SQLite result code.
+                code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+                remaining = deadline - monotonic()
+                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or remaining <= 0:
+                    raise
+                sleep(min(0.05, remaining))
 
     def __enter__(self) -> HubStore:
         return self
@@ -256,13 +274,13 @@ class HubStore:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield self._conn
-            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("COMMIT")
+            except BaseException:
+                # Deferred constraints can fail at COMMIT with the transaction still open.
                 if self._conn.in_transaction:
                     self._conn.execute("ROLLBACK")
                 raise
-            else:
-                if self._conn.in_transaction:
-                    self._conn.execute("COMMIT")
 
     def _migrate(self) -> None:
         self._conn.execute(
@@ -273,18 +291,20 @@ class HubStore:
             )
             """
         )
+        marker = "SELECT 1 FROM schema_migrations WHERE version = ?"
         for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
             with self._write_tx() as conn:
                 # Check under the write lock: another opener may have just applied it.
-                if conn.execute(
-                    "SELECT 1 FROM schema_migrations WHERE version = ?", (path.name,)
-                ).fetchone():
+                if conn.execute(marker, (path.name,)).fetchone():
                     continue
                 conn.executescript(path.read_text(encoding="utf-8"))
                 conn.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                     (path.name, _iso_now()),
                 )
+                # A trigger can silently suppress an INSERT without raising.
+                if not conn.execute(marker, (path.name,)).fetchone():
+                    raise sqlite3.IntegrityError(f"missing migration marker for {path.name}")
 
     def foreign_keys_enabled(self) -> bool:
         """Return True if SQLite foreign key enforcement is active."""
@@ -908,6 +928,16 @@ class HubStore:
             ).fetchone()
             if existing is not None:
                 return self._row_to_handover(existing), False
+
+            # There is only one pause flag per run. Check the ledger after replay
+            # lookup and under the same BEGIN IMMEDIATE lock as the insert.
+            pending = conn.execute(
+                "SELECT 1 FROM handovers "
+                "WHERE project_id = ? AND run_id = ? AND status = 'proposed' LIMIT 1",
+                (project_id, run_id),
+            ).fetchone()
+            if pending is not None:
+                raise StoreError(f"handover already pending for run {run_id!r}; retry later")
 
             run_row = conn.execute(
                 "SELECT lead_profile_id, leadership_generation FROM runs WHERE project_id = ? "

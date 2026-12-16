@@ -18,8 +18,13 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (re.compile(r"(?i)[A-Z]:\\Users\\[^\\/\s\"']+"), "%USERPROFILE%"),
     (re.compile(r"(?i)[A-Z]:/Users/[^\\/\s\"']+"), "%USERPROFILE%"),
-    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "<REDACTED_EMAIL>"),
 )
+
+
+# Consume a whole candidate even when its domain is missing or invalid. Otherwise
+# the search retries every suffix of a long word. Resume at the end of a match
+# so adjacent addresses still get masked, including a leading '+' or '%'.
+_EMAIL_CANDIDATE = re.compile(r"[A-Za-z0-9._%+-]+(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?")
 
 
 def redact_sensitive_text(text: str) -> str:
@@ -27,6 +32,8 @@ def redact_sensitive_text(text: str) -> str:
     out = text
     for pat, repl in _PATTERNS:
         out = pat.sub(repl, out)
+    if "@" in out:
+        out = _EMAIL_CANDIDATE.sub(lambda m: "<REDACTED_EMAIL>" if m[1] else m[0], out)
     return out
 
 

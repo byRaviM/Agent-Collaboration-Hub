@@ -17,6 +17,13 @@ class WorkspaceError(ValueError):
     """Raised when Git project requirements, path ownership, or worktree ops fail."""
 
 
+class CheckInterruption(StrEnum):
+    """Why a requested check did not produce an exit code."""
+
+    TIMEOUT = "timed out"
+    LAUNCH_FAILED = "could not start"
+
+
 class IntegrationStatus(StrEnum):
     """Outcome of integrating worker branches into an isolated integration worktree."""
 
@@ -55,6 +62,16 @@ class WorkerEvidence:
     test_exit_code: int | None = None
     test_output: str = ""
     limitations: tuple[str, ...] = ()
+    test_interruption: CheckInterruption | None = None
+
+    @property
+    def check_summary(self) -> str:
+        """Describe the check without copying its command, error details or output."""
+        if self.test_interruption is not None:
+            return self.test_interruption.value
+        if self.test_exit_code is not None:
+            return "passed" if self.test_exit_code == 0 else f"failed (exit {self.test_exit_code})"
+        return "not configured" if self.test_command is None else "did not complete"
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,7 +162,9 @@ def _run_git(
     return res
 
 
-def _run_check(command: Sequence[str], *, cwd: Path, timeout: int) -> tuple[int | None, str]:
+def _run_check(
+    command: Sequence[str], *, cwd: Path, timeout: int
+) -> tuple[int | None, str, CheckInterruption | None]:
     """Record failed launches and timeouts without inventing a process exit code."""
     try:
         result = subprocess.run(
@@ -158,10 +177,10 @@ def _run_check(command: Sequence[str], *, cwd: Path, timeout: int) -> tuple[int 
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        return None, f"Check timed out after {timeout} seconds."
+        return None, f"Check timed out after {timeout} seconds.", CheckInterruption.TIMEOUT
     except OSError as exc:
-        return None, f"Could not start check: {exc}"[:4000]
-    return result.returncode, (result.stdout + "\n" + result.stderr).strip()[:4000]
+        return None, f"Could not start check: {exc}"[:4000], CheckInterruption.LAUNCH_FAILED
+    return result.returncode, (result.stdout + "\n" + result.stderr).strip()[:4000], None
 
 
 def _rm_tree_readonly(path: Path) -> None:
@@ -316,9 +335,10 @@ class WorkspaceManager:
         test_cmd_str: str | None = None
         test_exit: int | None = None
         test_output = ""
+        interruption = None
         if test_command:
             test_cmd_str = " ".join(test_command)
-            test_exit, test_output = _run_check(test_command, cwd=wt, timeout=120)
+            test_exit, test_output, interruption = _run_check(test_command, cwd=wt, timeout=120)
 
         limitations: list[str] = []
         if out_of_scope:
@@ -343,6 +363,7 @@ class WorkspaceManager:
             test_exit_code=test_exit,
             test_output=test_output,
             limitations=tuple(limitations),
+            test_interruption=interruption,
         )
 
     def integrate_branches(
@@ -355,6 +376,9 @@ class WorkspaceManager:
         verify_command: Sequence[str] | None = None,
     ) -> IntegrationResult:
         """Combine only the recorded worker commits in an isolated worktree."""
+        root = Path(repo_root).resolve()
+        # Validate the whole batch against the target repository before creating
+        # an integration branch: a well-formed ID may be missing or name a tree.
         commits: list[tuple[str, str]] = []
         for ev in worker_evidences:
             if not ev.committed:
@@ -363,9 +387,13 @@ class WorkspaceManager:
                 r"[0-9a-f]{40}(?:[0-9a-f]{24})?", ev.commit_sha
             ):
                 raise WorkspaceError(f"Missing or invalid commit SHA for {ev.task_name}")
+            probe = _run_git(["cat-file", "-t", ev.commit_sha], cwd=root, check=False)
+            if probe.returncode != 0 or probe.stdout.strip() != "commit":
+                raise WorkspaceError(
+                    f"Unavailable or non-commit SHA for {ev.task_name}: {ev.commit_sha}"
+                )
             commits.append((ev.branch_name, ev.commit_sha))
 
-        root = Path(repo_root).resolve()
         run_slug = _slug(run_id)
         int_branch = f"hub/{run_slug}/integration"
         int_wt = self._worktrees_root / run_slug / "integration"
@@ -379,22 +407,21 @@ class WorkspaceManager:
 
         # Gate the whole batch before the first merge. Keep the clean integration
         # worktree available for review, but never let a combined check mask a red worker.
-        for ev in worker_evidences:
-            if ev.test_command is None and ev.test_exit_code is None:
-                continue
-            if ev.test_exit_code != 0:
-                reason = (
-                    f"exit {ev.test_exit_code}"
-                    if ev.test_exit_code is not None
-                    else "did not complete"
-                )
-                return IntegrationResult(
-                    status=IntegrationStatus.TESTS_FAILED,
-                    integration_worktree=int_wt,
-                    integration_branch=int_branch,
-                    merged_branches=(),
-                    notes=f"Worker check failed for {ev.task_name} ({reason}); no branches merged.",
-                )
+        failures = [
+            f"{ev.task_name}: {ev.check_summary}"
+            for ev in worker_evidences
+            if ev.test_interruption is not None
+            or (ev.test_exit_code is not None and ev.test_exit_code != 0)
+            or (ev.test_command is not None and ev.test_exit_code is None)
+        ]
+        if failures:
+            return IntegrationResult(
+                status=IntegrationStatus.TESTS_FAILED,
+                integration_worktree=int_wt,
+                integration_branch=int_branch,
+                merged_branches=(),
+                notes=f"Worker checks failed: {'; '.join(failures)}; no branches merged.",
+            )
 
         merged: list[str] = []
         for branch, sha in commits:
@@ -441,7 +468,7 @@ class WorkspaceManager:
 
         if verify_command:
             cmd_str = " ".join(verify_command)
-            exit_code, out_txt = _run_check(verify_command, cwd=int_wt, timeout=180)
+            exit_code, out_txt, _ = _run_check(verify_command, cwd=int_wt, timeout=180)
             if exit_code is None:
                 notes = "Combined integration verification did not complete."
             elif exit_code != 0:

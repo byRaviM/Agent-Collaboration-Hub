@@ -16,6 +16,7 @@ from hub.contracts import (
     TaskStatus,
     TurnOutcomeStatus,
     TurnRequest,
+    TurnResult,
 )
 from hub.db import HubStore, StoreError
 from hub.scheduler import HubScheduler
@@ -49,6 +50,29 @@ class HandoverManager:
         self._scheduler = scheduler
         self._adapters = adapters
         self._profiles = profiles
+        self._ack_turns: set[asyncio.Task[TurnResult]] = set()
+
+    def _release_ack(self, turn: asyncio.Task[TurnResult]) -> None:
+        self._ack_turns.discard(turn)
+        if not turn.cancelled():
+            turn.exception()  # Observe late errors even if the caller already timed out.
+
+    async def _await_ack(self, adapter: AgentAdapter, request: TurnRequest) -> TurnResult:
+        """Bound queue + execution time without waiting for a provider to accept cancellation."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + request.deadline_seconds
+        turn = asyncio.create_task(self._scheduler.execute_turn(adapter, request, resuming=False))
+        self._ack_turns.add(turn)
+        turn.add_done_callback(self._release_ack)
+        try:
+            done, _ = await asyncio.wait({turn}, timeout=request.deadline_seconds)
+            # A delayed event loop can deliver the result and timer together.
+            if not done or loop.time() >= deadline:
+                raise TimeoutError("acknowledgement timed out")
+            return turn.result()
+        finally:
+            if not turn.done():
+                turn.cancel()
 
     def build_snapshot(
         self,
@@ -289,7 +313,7 @@ class HandoverManager:
                 prompt=ack_prompt,
                 deadline_seconds=timeout_seconds,
             )
-            ack_res = await self._scheduler.execute_turn(adapter, ack_req, resuming=False)
+            ack_res = await self._await_ack(adapter, ack_req)
         except asyncio.CancelledError:
             self._store.abort_handover(
                 project_id=project_id,

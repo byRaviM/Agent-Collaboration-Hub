@@ -17,9 +17,11 @@ from hub.contracts import (
     PermissionScope,
     ProfileLimits,
     Role,
+    TurnOutcomeStatus,
     TurnRequest,
+    TurnResult,
 )
-from hub.db import HubStore
+from hub.db import HubStore, StoreError
 from hub.handover import HandoverManager
 from hub.scheduler import HubScheduler, SchedulerConfig
 from hub.service import RpcError, connect_or_start_service
@@ -240,7 +242,7 @@ def handover_setup(tmp_path: Path) -> Iterator[tuple[HubStore, HandoverManager, 
         scheduler = HubScheduler(
             store=store,
             adapters=adapters,
-            config=SchedulerConfig(max_requests_per_run=10),
+            config=SchedulerConfig(max_concurrent_workers=2, max_requests_per_run=10),
         )
         mgr = HandoverManager(
             store=store,
@@ -348,6 +350,152 @@ async def test_cancelling_acknowledgement_unpauses_run_and_propagates(
         await task
     _assert_aborted(store)
     assert "cancelled" in store.list_handovers("p1", "r1")[0].reason
+
+
+async def _transfer(
+    mgr: HandoverManager,
+    root: Path,
+    key: str,
+    *,
+    run: str = "r1",
+    timeout: int = 90,
+) -> dict:
+    return await mgr.transfer_leadership(
+        project_id="p1",
+        run_id=run,
+        to_profile_id="lead-b",
+        workspace_root=str(root),
+        idempotency_key=key,
+        ack_attempt_id=f"ack-{key}",
+        timeout_seconds=timeout,
+    )
+
+
+async def test_competing_transfer_cannot_release_another_proposals_pause(
+    tmp_path: Path,
+    handover_setup: tuple[HubStore, HandoverManager, FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, mgr, target = handover_setup
+    started, release = asyncio.Event(), asyncio.Event()
+    dispatched = []
+
+    async def hold_ack(request: TurnRequest) -> TurnResult:
+        dispatched.append(request.attempt_id)
+        started.set()
+        await release.wait()
+        return TurnResult(status=TurnOutcomeStatus.COMPLETED, answer="ACK: Ready")
+
+    monkeypatch.setattr(target, "start_turn", hold_ack)
+    first = asyncio.create_task(_transfer(mgr, tmp_path, "first"))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        replay = await _transfer(mgr, tmp_path, "first")
+        assert replay["deduplicated"] and replay["status"] == "proposed"
+
+        # Cancellation previously aborted the second request and unpaused the first.
+        other = asyncio.create_task(_transfer(mgr, tmp_path, "other"))
+        await asyncio.sleep(0)
+        other.cancel()
+        with pytest.raises(StoreError, match="handover already pending"):
+            await other
+        assert dispatched == ["ack-first"]
+        (pending,) = store.list_handovers("p1", "r1")
+        assert pending.handover_id == replay["handover_id"]
+        assert pending.status == "proposed"
+        run = store.get_run("p1", "r1")
+        assert run is not None and run.paused_for_handover
+        assert not store.list_decisions("p1", run_id="r1")
+    finally:
+        release.set()
+        result = await first
+    assert result["status"] == "committed" and result["leadership_generation"] == 2
+    assert len(store.list_decisions("p1", run_id="r1")) == 1
+
+
+async def test_late_success_times_out_and_retry_does_not_dispatch(
+    tmp_path: Path,
+    handover_setup: tuple[HubStore, HandoverManager, FakeAdapter],
+) -> None:
+    store, mgr, target = handover_setup
+    target.queue_outcome("ack-late", FakeTurnSpec(delay_seconds=1.2, answer="ACK: Ready"))
+    result = await _transfer(mgr, tmp_path, "late", timeout=1)
+    assert result["status"] == "failed" and "timed out" in result["reason"]
+    replay = await _transfer(mgr, tmp_path, "late")
+    assert replay["deduplicated"] and replay["reason"] == result["reason"]
+    _assert_aborted(store)
+
+    target.queue_outcome("ack-retry", FakeTurnSpec(answer="ACK: Ready"))
+    accepted = await _transfer(mgr, tmp_path, "retry")
+    assert accepted["status"] == "committed" and accepted["leadership_generation"] == 2
+
+
+async def test_ack_budget_includes_scheduler_queue(
+    tmp_path: Path,
+    handover_setup: tuple[HubStore, HandoverManager, FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, mgr, target = handover_setup
+    busy, release = asyncio.Event(), asyncio.Event()
+    dispatched = set()
+
+    async def hold_slot(request: TurnRequest) -> TurnResult:
+        dispatched.add(request.run_id)
+        if len(dispatched) == 2:
+            busy.set()
+        await release.wait()
+        return TurnResult(status=TurnOutcomeStatus.COMPLETED, answer="ACK: Ready")
+
+    monkeypatch.setattr(target, "start_turn", hold_slot)
+    # Saturate both worker slots with independent runs, not a second handover on r1.
+    tasks = []
+    for run in ("r2", "r3"):
+        store.create_run(
+            run_id=run,
+            project_id="p1",
+            config_revision=1,
+            lead_profile_id="lead-a",
+            objective="Occupy a scheduler slot",
+        )
+        tasks.append(asyncio.create_task(_transfer(mgr, tmp_path, run, run=run)))
+    try:
+        await asyncio.wait_for(busy.wait(), timeout=3)
+        result = await asyncio.wait_for(_transfer(mgr, tmp_path, "queued", timeout=1), timeout=3)
+        assert result["status"] == "failed" and "timed out" in result["reason"]
+        _assert_aborted(store)
+    finally:
+        release.set()
+        results = await asyncio.gather(*tasks)
+    assert all(r["status"] == "committed" for r in results)
+    assert dispatched == {"r2", "r3"}
+
+
+async def test_provider_ignoring_cancellation_cannot_pin_pause_or_commit_late(
+    tmp_path: Path,
+    handover_setup: tuple[HubStore, HandoverManager, FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, mgr, target = handover_setup
+    release, returned = asyncio.Event(), asyncio.Event()
+
+    async def delayed_ack(request: TurnRequest) -> TurnResult:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            # Return a success only after the manager has already released the pause.
+            await asyncio.wait_for(release.wait(), timeout=3)
+        returned.set()
+        return TurnResult(status=TurnOutcomeStatus.COMPLETED, answer="ACK: Too late")
+
+    monkeypatch.setattr(target, "start_turn", delayed_ack)
+    try:
+        result = await asyncio.wait_for(_transfer(mgr, tmp_path, "late", timeout=1), timeout=3)
+        assert result["status"] == "failed" and not returned.is_set()
+        _assert_aborted(store)
+    finally:
+        release.set()
+    await asyncio.wait_for(returned.wait(), timeout=3)
+    _assert_aborted(store)
 
 
 def test_cross_interface_attach_shows_state_without_duplicate_execution(tmp_path: Path) -> None:

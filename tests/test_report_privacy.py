@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from hub.privacy import _EMAIL_CANDIDATE, redact_sensitive_text
 from hub.service import HubClient, HubService, connect_or_start_service
 from tests.fakes.adapter import FakeAdapter, FakeTurnSpec
 
@@ -90,3 +91,26 @@ def test_export_redacts_both_consolidated_report_and_markdown(run) -> None:
     assert "Replace <REDACTED_KEY>" in exported["markdown"]
     assert "dev@example.test" not in str(exported)
     assert "sk-dummyvalue123" not in str(exported)
+
+
+def test_email_scanner_consumes_long_nonmatches_without_retrying_suffixes() -> None:
+    # Assert scan spans, not wall time: slow or busy machines give the same result.
+    word = "GeneratedRecord0" * 5000
+    text = f"{word}@localhost {word} contact@example.test"
+    matches = list(_EMAIL_CANDIDATE.finditer(text))
+    assert [m[0] for m in matches] == [word, "localhost", word, "contact@example.test"]
+    assert redact_sensitive_text(text) == f"{word}@localhost {word} <REDACTED_EMAIL>"
+
+
+def test_export_preserves_long_text_and_masks_long_and_adjacent_addresses(run) -> None:
+    client, service, _ = run
+    word = "GeneratedRecord0" * 5000
+    body = f"{word} ({word}+tag@sub.example.test) a@sample.test+tag@next.test"
+    client.reply(project_id="p", run_id="r", body=body)
+
+    exported = client.export_report(project_id="p", run_id="r")
+
+    assert exported["messages"][0]["body"] == (
+        f"{word} (<REDACTED_EMAIL>) <REDACTED_EMAIL><REDACTED_EMAIL>"
+    )
+    assert service.store.list_messages("p", "r")[0].body == body

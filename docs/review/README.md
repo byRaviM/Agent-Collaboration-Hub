@@ -1,9 +1,23 @@
-# Review the five fixes
+# Review the Agent Collaboration Hub fixes
 
-Compare the combined branch `dot/agent-hub-priorities-20261216` with its base
-`35c1b12`. It already contains all five fixes. Review this branch as a unit or
-inspect each topic separately; do **not** apply the same patches twice.
-The standalone and combined commit IDs differ because the fixes were cherry-picked.
+The follow-up integrates the fixes below on top of `b004f98`, the previously
+reviewed five-patch build plus its original review notes. Compare against
+`b004f98` for the new changes only, or against `35c1b12` for the entire review.
+Do not merge the individual patch branches into the combined result again.
+
+## Follow-up after the first review
+
+| Review area | What to verify |
+| --- | --- |
+| [Leadership](handover-ack.md) | A competing transfer cannot release the pending transfer's pause. A late acknowledgement cannot change the lead. |
+| [Report privacy](report-privacy.md) | Long generated text no longer causes repeated email scans; both report formats stay masked. |
+| [Integration](integration-gate.md) | Every recorded worker commit is checked before any merge. Reports show each completed worker's check result. |
+| [SQLite](atomic-migrations.md) | A failed commit leaves the connection reusable. First opens retry transient WAL locks for up to five seconds. A missing migration marker prevents commit. |
+
+## Original patches
+
+These historical IDs identify the original standalone and combined patches,
+not the follow-ups above. They differ because the fixes were cherry-picked.
 
 | Review note | Standalone branch | Fix commit | Combined commit |
 | --- | --- | --- | --- |
@@ -15,22 +29,30 @@ The standalone and combined commit IDs differ because the fixes were cherry-pick
 
 ## Combined verification
 
-In a fresh Windows worktree at `4868620`, Python 3.13 ran **103 offline tests**
-successfully and Ruff passed. The commands below assume cached dependencies.
-The individual notes give smaller reproductions and identify additional checks
-that are not part of those focused commands.
+In an isolated Windows worktree on Python 3.13, the original `b004f98` baseline
+passed 103 offline tests. The integrated follow-up passed **117 offline tests**
+and Ruff. These commands assume that the locked dependencies are cached:
 
 ```powershell
-git diff --stat 35c1b12..HEAD
+git diff --stat b004f98..HEAD
 git diff --check 35c1b12..HEAD
-uv sync --frozen --offline
-uv run --no-sync pytest -m "not live" --ignore=tests/live -q
-uv run --no-sync ruff check .
+uv sync --offline --frozen
+uv run --offline --no-sync pytest -m "not live" --ignore=tests/live -q
+uv run --offline --no-sync ruff check .
 ```
 
-These checks use committed files only. They do not cover private working changes
-or live provider behavior. For cross-cutting review, check that the handover and
-report flows still agree on persisted state, that worker failures remain visible
-in exported summaries, and that retries after database errors are safe.
-The handover note identifies a separate risk with overlapping proposals;
-the migration note distinguishes rollback from first-open lock contention.
+A separate offline check used two Windows clients on one run. The second
+transfer was refused without lifting the first pause, a late acknowledgement
+failed, and replay after service restart did not add another decision.
+Both report formats showed an exit-7 check and a check that could not start,
+without copying command output. An ordinary write after a deferred constraint
+failure succeeded on the same connection and survived restart.
+
+Another check opened ten fresh databases from four threads each. All 40
+opens succeeded with matching schemas and migration records. This is a
+contention check, not a guarantee against persistent locks.
+
+The checks used fake adapters, disposable databases and local Git fixtures,
+not live providers, production data or unpublished checkout changes. The
+[offline test policy](offline-tests.md) is unchanged. Each topic note
+describes its narrower tests and limits.

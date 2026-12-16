@@ -313,3 +313,45 @@ def test_unlaunchable_combined_check_is_not_verified(tmp_path: Path) -> None:
     assert result.status == IntegrationStatus.TESTS_FAILED
     assert result.verify_command and result.verify_exit_code is None
     assert result.verify_output
+
+
+@pytest.mark.parametrize("bad_object", ["missing", "tree"])
+def test_preflight_rejects_unavailable_or_noncommit_second_sha_before_any_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_object: str
+) -> None:
+    repo = tmp_path / "repo"
+    base = _init_git_repo(repo)
+    mgr = WorkspaceManager(worktrees_root=tmp_path / "wts")
+    first = mgr.create_worker_worktree(
+        repo_root=repo,
+        run_id="preflight",
+        task_name="first",
+        base_commit=base,
+        allowed_paths=("alpha.py",),
+    )
+    (first.worktree_path / "alpha.py").write_text("VALUE = 42\n", encoding="utf-8")
+    good = mgr.collect_worker_evidence(first, test_command=[sys.executable, "-V"])
+    assert good.test_exit_code == 0
+    bad_sha = "0" * len(base)
+    if bad_object == "tree":
+        bad_sha = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=repo, text=True)
+    bad = replace(good, task_name="second", branch_name="second", commit_sha=bad_sha.strip())
+    real_run = subprocess.run
+    merges = []
+
+    def spy(args, **kwargs):
+        if args[0] == "git" and "merge" in args:
+            merges.append(args)
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    with pytest.raises(WorkspaceError, match="commit SHA.*second"):
+        mgr.integrate_branches(
+            repo_root=repo,
+            run_id="preflight",
+            base_commit=base,
+            worker_evidences=[good, bad],
+        )
+    assert not merges
+    assert not (mgr.worktrees_root / "preflight" / "integration").exists()
+    assert mgr.verify_git_project(repo) == base

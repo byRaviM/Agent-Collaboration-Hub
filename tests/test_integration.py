@@ -25,6 +25,7 @@ from hub.contracts import (
     TurnResult,
 )
 from hub.db import HubStore
+from hub.report import render_report_markdown
 from hub.scheduler import HubScheduler, ParallelWriteTask, SchedulerConfig
 from hub.workspaces import IntegrationStatus, WorkspaceError, WorkspaceManager
 from tests.fakes.adapter import FakeAdapter
@@ -426,3 +427,77 @@ async def test_cancel_one_writer_preserves_partial_files_and_sibling_completes(
         # Final consolidated report explicitly names the incomplete work
         assert any("writer-cancel" in d for d in outcome.report.remaining_decisions)
         assert PermissionScope.WORKSPACE_WRITE.value == "workspace_write"
+
+
+async def test_all_worker_check_outcomes_reach_report_without_commands_or_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    base = _init_repo(repo)
+    editor = _EditingFakeAdapter()
+    prof = _editor_profile()
+    mgr = WorkspaceManager(worktrees_root=tmp_path / "wts")
+    real_run = subprocess.run
+
+    def run(args, **kwargs):
+        if args[0] == "private-check":
+            if args[1] == "timeout":
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+            if args[1] == "launch":
+                raise OSError("private-error")
+            code = 7 if args[1] == "exit" else 0
+            return subprocess.CompletedProcess(args, code, "private-output", "private-stderr")
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    expected = {
+        "exit": "failed (exit 7)",
+        "launch": "could not start",
+        "timeout": "timed out",
+        "green": "passed",
+        "none": "not configured",
+    }
+    with HubStore(tmp_path / "hub.sqlite") as store:
+        store.register_project(project_id="p", name="P", canonical_root=str(repo), trusted=True)
+        store.upsert_profile(prof)
+        store.create_run(
+            run_id="checks",
+            project_id="p",
+            config_revision=1,
+            lead_profile_id=prof.profile_id,
+            objective="Check worker summaries",
+        )
+        scheduler = HubScheduler(store=store, adapters={"fake-editor": editor})
+        outcome = await scheduler.run_parallel_edits(
+            project_id="p",
+            run_id="checks",
+            repo_root=repo,
+            workspace_manager=mgr,
+            tasks=[
+                ParallelWriteTask(
+                    task_name=name,
+                    profile=prof,
+                    prompt="Inspect files",
+                    allowed_paths=(name + ".py",),
+                    test_command=("private-check", name) if name != "none" else None,
+                )
+                for name in expected
+            ],
+        )
+        report = scheduler.latest_report("p", "checks")
+        assert report is not None
+        structured = report.to_dict()
+        markdown = render_report_markdown(report)
+
+    assert outcome.integration is not None
+    assert outcome.integration.status == IntegrationStatus.TESTS_FAILED
+    assert outcome.integration.merged_branches == ()
+    assert mgr.verify_git_project(outcome.integration.integration_worktree) == base
+    for name, result in expected.items():
+        note = next(line for line in structured["evidence"] if line.startswith(name + " ("))
+        assert f"check: {result}" in note
+        assert note in markdown
+        if name in ("exit", "launch", "timeout"):
+            assert f"{name}: {result}" in outcome.integration.notes
+    assert "private-" not in str(structured)
+    assert "private-" not in markdown

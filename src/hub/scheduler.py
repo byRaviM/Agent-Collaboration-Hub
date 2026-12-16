@@ -385,7 +385,7 @@ class HubScheduler:
                 completed_evidences.append(ev)
                 evidence_notes.append(
                     f"{task.task_name} ({wt.branch_name}): changed "
-                    f"{', '.join(ev.changed_files) or 'no files'}"
+                    f"{', '.join(ev.changed_files) or 'no files'}; check: {ev.check_summary}"
                 )
                 if ev.out_of_scope_files:
                     dissent_notes.append(
