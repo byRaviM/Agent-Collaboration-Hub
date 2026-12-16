@@ -501,3 +501,59 @@ async def test_all_worker_check_outcomes_reach_report_without_commands_or_output
             assert f"{name}: {result}" in outcome.integration.notes
     assert "private-" not in str(structured)
     assert "private-" not in markdown
+
+
+@pytest.mark.parametrize("allow_source", [False, True])
+async def test_scheduler_integrates_rename_only_when_both_paths_owned(
+    tmp_path: Path, allow_source: bool
+) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    src, dst = "mod_a.py", "mod_c.py"
+
+    def rename(req: TurnRequest, _cancel: asyncio.Event) -> None:
+        subprocess.run(["git", "mv", src, dst], cwd=req.workspace_root, check=True)
+
+    editor = _EditingFakeAdapter(edit_hooks={"move": rename})
+    profile = _editor_profile()
+    with HubStore(tmp_path / "hub.sqlite") as store:
+        store.register_project(project_id="p", name="P", canonical_root=str(repo), trusted=True)
+        store.upsert_profile(profile)
+        store.create_run(
+            run_id="r",
+            project_id="p",
+            config_revision=1,
+            lead_profile_id=profile.profile_id,
+            objective="Move a file",
+        )
+        scheduler = HubScheduler(store=store, adapters={"fake-editor": editor})
+        result = await scheduler.run_parallel_edits(
+            project_id="p",
+            run_id="r",
+            repo_root=repo,
+            workspace_manager=WorkspaceManager(worktrees_root=tmp_path / "wts"),
+            tasks=[
+                ParallelWriteTask(
+                    task_name="move",
+                    profile=profile,
+                    prompt="Move module",
+                    allowed_paths=(src, dst) if allow_source else (dst,),
+                    attempt_id="move",
+                )
+            ],
+            verify_command=[sys.executable, "-V"],
+        )
+    (evidence,) = result.completed_evidences
+    assert evidence.changed_files == (src, dst)
+    if allow_source:
+        assert not evidence.out_of_scope_files
+        assert result.integration is not None
+        assert result.integration.status == IntegrationStatus.VERIFIED
+        assert not (result.integration.integration_worktree / src).exists()
+        assert (result.integration.integration_worktree / dst).is_file()
+    else:
+        assert evidence.out_of_scope_files == (src,)
+        assert result.integration is None
+        assert result.report.stop_reason == "skipped"
+        assert any(src in note for note in result.report.dissent)
+    assert (repo / src).is_file() and not (repo / dst).exists()

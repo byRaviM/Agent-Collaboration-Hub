@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +23,7 @@ from hub.contracts import (
     UsageMetrics,
     utc_now,
 )
+from hub.policy import PolicyError
 from hub.privacy import redact_structure
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
@@ -53,6 +54,16 @@ class RunRecord:
     status: str
     created_at: str
     paused_for_handover: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class LeadAssignment:
+    """A consult/delegate assignment bound to the run seen at authorization."""
+
+    expected_run: RunRecord
+    task_name: str
+    role: Role
+    action_id: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -467,7 +478,6 @@ class HubStore:
         permission_scope: PermissionScope,
     ) -> AssignmentRecord:
         """Create a task assignment inside an existing run of the same project."""
-        now = _iso_now()
         with self._write_tx() as conn:
             run_row = conn.execute(
                 "SELECT project_id FROM runs WHERE run_id = ?",
@@ -477,31 +487,57 @@ class HubStore:
                 raise StoreError(
                     f"run {run_id!r} does not belong to project {project_id!r}"
                 )
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO assignments(
-                        assignment_id, project_id, run_id, task_name, role,
-                        assigned_profile_id, workspace_root, permission_scope,
-                        status, created_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        assignment_id,
-                        project_id,
-                        run_id,
-                        task_name,
-                        role.value,
-                        assigned_profile_id,
-                        workspace_root,
-                        permission_scope.value,
-                        TaskStatus.QUEUED.value,
-                        now,
-                    ),
+            return self._insert_assignment(
+                conn,
+                assignment_id=assignment_id,
+                project_id=project_id,
+                run_id=run_id,
+                task_name=task_name,
+                role=role,
+                assigned_profile_id=assigned_profile_id,
+                workspace_root=workspace_root,
+                permission_scope=permission_scope,
+            )
+
+    @staticmethod
+    def _insert_assignment(
+        conn: sqlite3.Connection,
+        *,
+        assignment_id: str,
+        project_id: str,
+        run_id: str,
+        task_name: str,
+        role: Role,
+        assigned_profile_id: str,
+        workspace_root: str,
+        permission_scope: PermissionScope,
+    ) -> AssignmentRecord:
+        now = _iso_now()
+        try:
+            conn.execute(
+                """
+                INSERT INTO assignments(
+                    assignment_id, project_id, run_id, task_name, role,
+                    assigned_profile_id, workspace_root, permission_scope,
+                    status, created_at
                 )
-            except sqlite3.IntegrityError as exc:
-                raise StoreError(f"failed to create assignment {assignment_id!r}: {exc}") from exc
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    assignment_id,
+                    project_id,
+                    run_id,
+                    task_name,
+                    role.value,
+                    assigned_profile_id,
+                    workspace_root,
+                    permission_scope.value,
+                    TaskStatus.QUEUED.value,
+                    now,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise StoreError(f"failed to create assignment {assignment_id!r}: {exc}") from exc
         return AssignmentRecord(
             assignment_id=assignment_id,
             project_id=project_id,
@@ -529,29 +565,52 @@ class HubStore:
         idempotency_key: str,
         base_commit: str | None = None,
         native_session_id: str | None = None,
+        lead_assignment: LeadAssignment | None = None,
     ) -> tuple[AttemptRecord, bool]:
-        """Idempotently create a running attempt or return the existing one."""
-        now = _iso_now()
+        """Admit a new lead assignment and attempt together, or use an existing assignment."""
         with self._write_tx() as conn:
             run_row = conn.execute(
-                "SELECT project_id FROM runs WHERE run_id = ?",
-                (run_id,),
+                "SELECT lead_profile_id, leadership_generation, paused_for_handover "
+                "FROM runs WHERE project_id = ? AND run_id = ?",
+                (project_id, run_id),
             ).fetchone()
-            if run_row is None or run_row["project_id"] != project_id:
+            if run_row is None:
                 raise StoreError(f"run {run_id!r} does not belong to project {project_id!r}")
 
-            asgn_row = conn.execute(
-                "SELECT project_id, run_id FROM assignments WHERE assignment_id = ?",
-                (assignment_id,),
-            ).fetchone()
-            if (
-                asgn_row is None
-                or asgn_row["project_id"] != project_id
-                or asgn_row["run_id"] != run_id
-            ):
-                raise StoreError(
-                    f"assignment {assignment_id!r} does not belong to run {run_id!r}"
-                )
+            if lead_assignment is not None:
+                # The service validated this run before checking the workspace. A
+                # handover may since have paused it or installed another lead.
+                expected = lead_assignment.expected_run
+                if expected.project_id != project_id or expected.run_id != run_id:
+                    raise StoreError("dispatch does not match the authorized run")
+                if (
+                    run_row["leadership_generation"] != expected.leadership_generation
+                    or run_row["lead_profile_id"] != expected.lead_profile_id
+                ):
+                    raise PolicyError("stale leadership generation; retry with the current lead")
+                if run_row["paused_for_handover"]:
+                    raise PolicyError("run is paused for leadership handover; retry after transfer")
+                if lead_assignment.action_id is not None:
+                    self._insert_action(
+                        conn,
+                        project_id,
+                        run_id,
+                        lead_assignment.action_id,
+                        "consult" if lead_assignment.role == Role.REVIEWER else "delegate",
+                    )
+            else:
+                asgn_row = conn.execute(
+                    "SELECT project_id, run_id FROM assignments WHERE assignment_id = ?",
+                    (assignment_id,),
+                ).fetchone()
+                if (
+                    asgn_row is None
+                    or asgn_row["project_id"] != project_id
+                    or asgn_row["run_id"] != run_id
+                ):
+                    raise StoreError(
+                        f"assignment {assignment_id!r} does not belong to run {run_id!r}"
+                    )
 
             existing = conn.execute(
                 """
@@ -561,7 +620,22 @@ class HubStore:
                 (project_id, idempotency_key),
             ).fetchone()
             if existing is not None:
+                if lead_assignment is not None and existing["run_id"] != run_id:
+                    raise StoreError("idempotency key already belongs to a different run")
                 return _row_to_attempt(existing), False
+
+            if lead_assignment is not None:
+                self._insert_assignment(
+                    conn,
+                    assignment_id=assignment_id,
+                    project_id=project_id,
+                    run_id=run_id,
+                    task_name=lead_assignment.task_name,
+                    role=lead_assignment.role,
+                    assigned_profile_id=profile_id,
+                    workspace_root=workspace_root,
+                    permission_scope=permission_scope,
+                )
 
             try:
                 conn.execute(
@@ -586,7 +660,7 @@ class HubStore:
                         base_commit,
                         idempotency_key,
                         TaskStatus.RUNNING.value,
-                        now,
+                        _iso_now(),
                     ),
                 )
             except sqlite3.IntegrityError as exc:
@@ -828,16 +902,22 @@ class HubStore:
             ).fetchone()
             if run_row is None or run_row["project_id"] != project_id:
                 raise StoreError(f"run {run_id!r} does not belong to project {project_id!r}")
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO actions(project_id, run_id, action_id, kind, created_at)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (project_id, run_id, action_id, kind, _iso_now()),
-                )
-            except sqlite3.IntegrityError as exc:
-                raise StoreError(f"duplicate action_id {action_id!r} for run {run_id!r}") from exc
+            self._insert_action(conn, project_id, run_id, action_id, kind)
+
+    @staticmethod
+    def _insert_action(
+        conn: sqlite3.Connection, project_id: str, run_id: str, action_id: str, kind: str
+    ) -> None:
+        try:
+            conn.execute(
+                """
+                INSERT INTO actions(project_id, run_id, action_id, kind, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (project_id, run_id, action_id, kind, _iso_now()),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise StoreError(f"duplicate action_id {action_id!r} for run {run_id!r}") from exc
 
     def append_message(
         self,
@@ -904,6 +984,28 @@ class HubStore:
             if cur.rowcount == 0:
                 raise StoreError(f"run {run_id!r} not found in project {project_id!r}")
 
+    @staticmethod
+    def _pause_owner(
+        conn: sqlite3.Connection, project_id: str, run_id: str, handover_id: str,
+    ) -> sqlite3.Row | None:
+        """Only the sole live proposal for the current lead and generation owns the pause."""
+        return conn.execute(
+            """
+            SELECT h.from_generation, h.to_profile_id FROM handovers h JOIN runs r
+              ON r.project_id = h.project_id AND r.run_id = h.run_id
+            WHERE h.project_id = ? AND h.run_id = ? AND h.handover_id = ?
+              AND h.status = 'proposed' AND r.paused_for_handover = 1
+              AND h.from_profile_id = r.lead_profile_id
+              AND h.from_generation = r.leadership_generation
+              AND NOT EXISTS (
+                  SELECT 1 FROM handovers other
+                  WHERE other.project_id = h.project_id AND other.run_id = h.run_id
+                    AND other.status = 'proposed' AND other.handover_id != h.handover_id
+              )
+            """,
+            (project_id, run_id, handover_id),
+        ).fetchone()
+
     def create_handover_proposal(
         self,
         *,
@@ -914,11 +1016,28 @@ class HubStore:
         to_profile_id: str,
         from_generation: int,
         idempotency_key: str,
-        snapshot: dict[str, Any],
+        snapshot: dict[str, Any] | Callable[[], dict[str, Any]],
+        interrupted_owner: tuple[str, int] | None = None,
     ) -> tuple[HandoverRecord, bool]:
-        """Idempotently record a proposed leadership handover and pause new assignments."""
+        """Reconcile a known failed write, then replay or admit a proposal atomically."""
         now = _iso_now()
         with self._write_tx() as conn:
+            if interrupted_owner is not None:
+                old_id, generation = interrupted_owner
+                owner = self._pause_owner(conn, project_id, run_id, old_id)
+                if owner is not None and owner["from_generation"] == generation:
+                    conn.execute(
+                        "UPDATE handovers SET status = 'interrupted', completed_at = ?, "
+                        "reason = 'interrupted by failed handover finalization' "
+                        "WHERE handover_id = ?",
+                        (now, old_id),
+                    )
+                    conn.execute(
+                        "UPDATE runs SET paused_for_handover = 0 "
+                        "WHERE project_id = ? AND run_id = ?",
+                        (project_id, run_id),
+                    )
+
             existing = conn.execute(
                 """
                 SELECT * FROM handovers
@@ -952,6 +1071,13 @@ class HubStore:
                     f"{run_row['leadership_generation']}"
                 )
 
+            if run_row["lead_profile_id"] != from_profile_id:
+                raise StoreError(f"stale handover lead for run {run_id!r}")
+
+            # An assignment admitted before the pause must be in the accepted snapshot.
+            # Build under the same writer lock as proposal admission, never on a replay.
+            if callable(snapshot):
+                snapshot = snapshot()
             conn.execute(
                 "UPDATE runs SET paused_for_handover = 1 WHERE project_id = ? AND run_id = ?",
                 (project_id, run_id),
@@ -995,9 +1121,16 @@ class HubStore:
         to_profile_id: str,
         ack_message: str,
     ) -> RunRecord:
-        """Atomically commit new lead, increment leadership generation, and unpause run."""
+        """Commit the decision and new lead together, only for the current pause owner."""
         now = _iso_now()
         with self._write_tx() as conn:
+            owner = self._pause_owner(conn, project_id, run_id, handover_id)
+            if (
+                owner is None
+                or owner["from_generation"] != expected_from_generation
+                or owner["to_profile_id"] != to_profile_id
+            ):
+                raise StoreError(f"handover {handover_id!r} no longer owns this pause")
             cur = conn.execute(
                 """
                 UPDATE runs
@@ -1020,6 +1153,25 @@ class HubStore:
                 """,
                 (ack_message, now, handover_id, project_id),
             )
+            decision = conn.execute(
+                """
+                INSERT INTO decisions(
+                    decision_id, project_id, run_id, title, rationale, author_profile_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"dec-{handover_id}",
+                    project_id,
+                    run_id,
+                    f"Leadership transferred to {to_profile_id} "
+                    f"(gen {expected_from_generation + 1})",
+                    ack_message[:300],
+                    to_profile_id,
+                    now,
+                ),
+            )
+            if decision.rowcount != 1:
+                raise sqlite3.IntegrityError("handover decision was not recorded")
             row = conn.execute(
                 "SELECT * FROM runs WHERE project_id = ? AND run_id = ?",
                 (project_id, run_id),
@@ -1038,6 +1190,8 @@ class HubStore:
         """Abort a failed handover, keep the original lead and generation, and unpause."""
         now = _iso_now()
         with self._write_tx() as conn:
+            if self._pause_owner(conn, project_id, run_id, handover_id) is None:
+                raise StoreError(f"handover {handover_id!r} no longer owns this pause")
             conn.execute(
                 "UPDATE runs SET paused_for_handover = 0 WHERE project_id = ? AND run_id = ?",
                 (project_id, run_id),

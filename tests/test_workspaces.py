@@ -355,3 +355,35 @@ def test_preflight_rejects_unavailable_or_noncommit_second_sha_before_any_merge(
     assert not merges
     assert not (mgr.worktrees_root / "preflight" / "integration").exists()
     assert mgr.verify_git_project(repo) == base
+
+
+@pytest.mark.parametrize("stage", ["unstaged", "staged", "committed"])
+def test_rename_audits_both_paths_without_trimming_git_names(tmp_path: Path, stage: str) -> None:
+    repo = tmp_path / "repo"
+    base = _init_git_repo(repo)
+    mgr = WorkspaceManager(worktrees_root=tmp_path / "wts")
+    src, dst = "alpha.py", " caf\u00e9 data.py"
+    wt = mgr.create_worker_worktree(
+        repo_root=repo,
+        run_id="rename",
+        task_name="move",
+        base_commit=base,
+        allowed_paths=(dst,),
+    )
+    root = wt.worktree_path
+    (root / src).rename(root / dst)
+    if stage != "unstaged":
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    if stage == "committed":
+        subprocess.run(["git", "commit", "-m", "move"], cwd=root, check=True)
+
+    evidence = mgr.collect_worker_evidence(wt, commit_changes=False)
+    assert evidence.changed_files == tuple(sorted((src, dst)))
+    assert evidence.out_of_scope_files == (src,)
+    assert evidence.committed == (stage == "committed")
+    other = mgr.collect_worker_evidence(
+        replace(wt, allowed_paths=(src, dst.lstrip())), commit_changes=False
+    )
+    assert other.out_of_scope_files == (dst,)
+    assert (repo / src).is_file()
+    assert not (repo / dst).exists()

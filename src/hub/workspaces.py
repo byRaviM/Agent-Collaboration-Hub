@@ -90,7 +90,7 @@ class IntegrationResult:
 
 
 def _normalize_rel(raw: str) -> str:
-    cleaned = raw.replace("\\", "/").strip()
+    cleaned = raw.replace("\\", "/")
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
     return cleaned.strip("/")
@@ -271,29 +271,19 @@ class WorkspaceManager:
     ) -> WorkerEvidence:
         """Inspect changed files, enforce allowed_paths audit, optionally commit & run tests."""
         wt = worktree.worktree_path
-        status = _run_git(["status", "--porcelain=v1", "-uall"], cwd=wt, check=True)
-        changed: list[str] = []
-        for raw_line in status.stdout.splitlines():
-            if len(raw_line) >= 4:
-                rel = raw_line[3:].strip()
-                if " -> " in rel:
-                    rel = rel.split(" -> ", 1)[1].strip()
-                rel = _normalize_rel(rel.strip('"'))
-                if rel:
-                    changed.append(rel)
-
-        # Also include files already committed on this worker branch since base_commit
-        committed_diff = _run_git(
-            ["diff", "--name-only", f"{worktree.base_commit}..HEAD"],
-            cwd=wt,
-            check=True,
+        # A move removes its source, so audit the delete and add independently.
+        # NUL-delimited paths need no unquoting or whitespace trimming.
+        status = _run_git(
+            ["status", "--porcelain=v1", "--no-renames", "-z", "-uall"], cwd=wt
         )
-        for line in committed_diff.stdout.splitlines():
-            rel = _normalize_rel(line.strip().strip('"'))
-            if rel and rel not in changed:
-                changed.append(rel)
-
-        changed_sorted = tuple(sorted(set(changed)))
+        # Porcelain v1 prefixes each path with two status columns and one space.
+        changed = {record[3:] for record in status.stdout.split("\0") if record}
+        committed_diff = _run_git(
+            ["diff", "--name-only", "--no-renames", "-z", f"{worktree.base_commit}..HEAD"],
+            cwd=wt,
+        )
+        changed.update(path for path in committed_diff.stdout.split("\0") if path)
+        changed_sorted = tuple(sorted(changed))
         out_of_scope = tuple(
             p for p in changed_sorted if not is_path_within_allowed(p, worktree.allowed_paths)
         )
@@ -304,7 +294,7 @@ class WorkspaceManager:
 
         committed = False
         commit_sha: str | None = None
-        if commit_changes and status.stdout.strip():
+        if commit_changes and status.stdout:
             _run_git(["add", "-A"], cwd=wt, check=True)
             _run_git(
                 [

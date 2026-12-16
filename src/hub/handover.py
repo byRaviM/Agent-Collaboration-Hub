@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -18,7 +19,7 @@ from hub.contracts import (
     TurnRequest,
     TurnResult,
 )
-from hub.db import HubStore, StoreError
+from hub.db import HubStore, RunRecord, StoreError
 from hub.scheduler import HubScheduler
 
 
@@ -51,6 +52,9 @@ class HandoverManager:
         self._adapters = adapters
         self._profiles = profiles
         self._ack_turns: set[asyncio.Task[TurnResult]] = set()
+        # The service loop is the sole writer. Never infer abandonment just from
+        # a pending ledger entry: another acknowledged turn may still be live.
+        self._interrupted: dict[tuple[str, str], tuple[str, int]] = {}
 
     def _release_ack(self, turn: asyncio.Task[TurnResult]) -> None:
         self._ack_turns.discard(turn)
@@ -244,10 +248,15 @@ class HandoverManager:
         test_results: Sequence[str] = (),
         ack_attempt_id: str | None = None,
         timeout_seconds: int = 90,
+        authorized_run: RunRecord | None = None,
     ) -> dict[str, Any]:
         """Pause assignments, request new-lead acknowledgement, and atomically commit or abort."""
-        run = self._store.get_run(project_id, run_id)
-        if run is None:
+        # An RPC request must not substitute newer leadership for the state
+        # against which policy authorized it, even when generation was omitted.
+        run = authorized_run if authorized_run is not None else self._store.get_run(
+            project_id, run_id
+        )
+        if run is None or run.project_id != project_id or run.run_id != run_id:
             raise StoreError(f"run {run_id!r} not found in project {project_id!r}")
 
         target_profile = self._profiles.get(to_profile_id)
@@ -257,25 +266,28 @@ class HandoverManager:
         if adapter is None:
             raise ConfigError(f"adapter {target_profile.adapter_id!r} is not loaded")
 
-        snapshot = self.build_snapshot(
-            project_id=project_id,
-            run_id=run_id,
-            to_profile_id=to_profile_id,
-            constraints=constraints,
-            branch_references=branch_references,
-            test_results=test_results,
-        )
-        handover_id = f"ho-{uuid.uuid4().hex[:10]}"
+        key = (project_id, run_id)
         proposal, created = self._store.create_handover_proposal(
-            handover_id=handover_id,
+            handover_id=f"ho-{uuid.uuid4().hex[:10]}",
             project_id=project_id,
             run_id=run_id,
             from_profile_id=run.lead_profile_id,
             to_profile_id=to_profile_id,
             from_generation=run.leadership_generation,
             idempotency_key=idempotency_key,
-            snapshot=snapshot,
+            interrupted_owner=self._interrupted.get(key),
+            snapshot=lambda: self.build_snapshot(
+                project_id=project_id,
+                run_id=run_id,
+                to_profile_id=to_profile_id,
+                constraints=constraints,
+                branch_references=branch_references,
+                test_results=test_results,
+            ),
         )
+        # Clear only after the recovery/admission transaction actually committed.
+        self._interrupted.pop(key, None)
+        snapshot = proposal.snapshot
         if not created:
             latest_run = self._store.get_run(project_id, run_id)
             assert latest_run is not None
@@ -300,6 +312,7 @@ class HandoverManager:
             "with `ACK:` and a brief confirmation. Otherwise start with `REJECT:` and explain."
         )
         reason: str | None = None
+        cancelled: asyncio.CancelledError | None = None
         try:
             ack_req = TurnRequest(
                 project_id=project_id,
@@ -314,14 +327,9 @@ class HandoverManager:
                 deadline_seconds=timeout_seconds,
             )
             ack_res = await self._await_ack(adapter, ack_req)
-        except asyncio.CancelledError:
-            self._store.abort_handover(
-                project_id=project_id,
-                run_id=run_id,
-                handover_id=proposal.handover_id,
-                reason="acknowledgement cancelled",
-            )
-            raise
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+            reason = "acknowledgement cancelled"
         except Exception as exc:
             reason = f"acknowledgement error: {exc}"
         else:
@@ -334,48 +342,41 @@ class HandoverManager:
             elif prefix != "ACK" or not confirmation.strip():
                 reason = "expected ACK: followed by a non-empty confirmation"
 
-        if reason is not None:
-            reverted = self._store.abort_handover(
-                project_id=project_id,
-                run_id=run_id,
-                handover_id=proposal.handover_id,
-                reason=reason,
-            )
-            return {
-                "handover_id": proposal.handover_id,
-                "status": "failed",
-                "deduplicated": False,
-                "lead_profile_id": reverted.lead_profile_id,
-                "leadership_generation": reverted.leadership_generation,
-                "snapshot": snapshot,
-                "reason": reason,
-            }
-
-        committed = self._store.commit_handover_atomic(
-            project_id=project_id,
-            run_id=run_id,
-            handover_id=proposal.handover_id,
-            expected_from_generation=proposal.from_generation,
-            to_profile_id=to_profile_id,
-            ack_message=answer,
-        )
-        self._store.record_decision(
-            decision_id=f"dec-{proposal.handover_id}",
-            project_id=project_id,
-            run_id=run_id,
-            title=(
-                f"Leadership transferred to {to_profile_id} "
-                f"(gen {committed.leadership_generation})"
-            ),
-            rationale=answer[:300],
-            author_profile_id=to_profile_id,
-        )
+        try:
+            if reason is not None:
+                final = self._store.abort_handover(
+                    project_id=project_id,
+                    run_id=run_id,
+                    handover_id=proposal.handover_id,
+                    reason=reason,
+                )
+            else:
+                final = self._store.commit_handover_atomic(
+                    project_id=project_id,
+                    run_id=run_id,
+                    handover_id=proposal.handover_id,
+                    expected_from_generation=proposal.from_generation,
+                    to_profile_id=to_profile_id,
+                    ack_message=answer,
+                )
+        except sqlite3.Error as exc:
+            # The database may still be locked. Remember only the failed owner,
+            # not the ACK, so the next request can interrupt but never reapply it.
+            self._interrupted[key] = (proposal.handover_id, proposal.from_generation)
+            if cancelled is not None:
+                raise cancelled from exc
+            raise StoreError(
+                f"handover finalization failed: {exc}; retry the same idempotency key "
+                "after storage recovers to reconcile the pause"
+            ) from exc
+        if cancelled is not None:
+            raise cancelled
         return {
             "handover_id": proposal.handover_id,
-            "status": "committed",
+            "status": "failed" if reason is not None else "committed",
             "deduplicated": False,
-            "lead_profile_id": committed.lead_profile_id,
-            "leadership_generation": committed.leadership_generation,
+            "lead_profile_id": final.lead_profile_id,
+            "leadership_generation": final.leadership_generation,
             "snapshot": snapshot,
-            "ack_message": answer,
+            **({"reason": reason} if reason is not None else {"ack_message": answer}),
         }

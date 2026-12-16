@@ -29,7 +29,7 @@ from hub.contracts import (
     TurnRequest,
     TurnResult,
 )
-from hub.db import HubStore, StoreError
+from hub.db import HubStore, LeadAssignment, StoreError
 from hub.discussion import DiscussionConfig, ReviewStyle
 from hub.handover import HandoverManager
 from hub.policy import (
@@ -320,32 +320,9 @@ class HubService:
         return proj, run
 
     def _schedule_turn(
-        self,
-        *,
-        project_id: str,
-        run_id: str,
-        assignment_id: str,
-        attempt_id: str,
-        idempotency_key: str,
-        profile: ModelProfile,
-        workspace_root: str,
-        permission_scope: PermissionScope,
-        prompt: str,
-        role: Role,
-        adapter: AgentAdapter,
+        self, turn_req: TurnRequest, *, role: Role, adapter: AgentAdapter
     ) -> None:
-        turn_req = TurnRequest(
-            project_id=project_id,
-            run_id=run_id,
-            task_id=assignment_id,
-            attempt_id=attempt_id,
-            idempotency_key=idempotency_key,
-            profile=profile,
-            workspace_root=workspace_root,
-            permission_scope=permission_scope,
-            prompt=prompt,
-            deadline_seconds=profile.limits.turn_timeout_seconds,
-        )
+        attempt_id = turn_req.attempt_id
 
         async def _runner() -> None:
             try:
@@ -358,11 +335,11 @@ class HubService:
                 )
             try:
                 self._store.record_turn_completion(
-                    project_id=project_id,
+                    project_id=turn_req.project_id,
                     attempt_id=attempt_id,
                     result=result,
                     author_role=role,
-                    author_profile_id=profile.profile_id,
+                    author_profile_id=turn_req.profile.profile_id,
                     deliver_to_active_lead=True,
                 )
             finally:
@@ -531,13 +508,6 @@ class HubService:
             if run.paused_for_handover:
                 raise PolicyError("run is paused for leadership handover; retry after transfer")
             action_id = params.get("action_id")
-            if action_id is not None:
-                self._store.record_action_once(
-                    project_id=project_id,
-                    run_id=run_id,
-                    action_id=str(action_id),
-                    kind=method,
-                )
             profile_id = str(params["profile_id"])
             profile = self._registry.get(profile_id)
             if self._require_explicit_providers and not self._store.is_project_provider_enabled(
@@ -568,15 +538,18 @@ class HubService:
             attempt_id = str(params.get("attempt_id") or f"att-{uuid.uuid4().hex[:10]}")
             idem_key = str(params.get("idempotency_key") or f"idem-{uuid.uuid4().hex[:10]}")
 
-            self._store.create_assignment(
-                assignment_id=assignment_id,
+            # Validate the actual adapter request before reserving durable job state.
+            turn_req = TurnRequest(
                 project_id=project_id,
                 run_id=run_id,
-                task_name=str(params["task_name"]),
-                role=role,
-                assigned_profile_id=profile.profile_id,
+                task_id=assignment_id,
+                attempt_id=attempt_id,
+                idempotency_key=idem_key,
+                profile=profile,
                 workspace_root=str(safe_ws),
                 permission_scope=scope,
+                prompt=params["prompt"],
+                deadline_seconds=profile.limits.turn_timeout_seconds,
             )
             attempt, created = self._store.dispatch_attempt(
                 attempt_id=attempt_id,
@@ -588,25 +561,19 @@ class HubService:
                 workspace_root=str(safe_ws),
                 permission_scope=scope,
                 idempotency_key=idem_key,
+                lead_assignment=LeadAssignment(
+                    expected_run=run,
+                    task_name=str(params["task_name"]),
+                    role=role,
+                    action_id=str(action_id) if action_id is not None else None,
+                ),
             )
             if created:
-                self._schedule_turn(
-                    project_id=project_id,
-                    run_id=run_id,
-                    assignment_id=assignment_id,
-                    attempt_id=attempt.attempt_id,
-                    idempotency_key=idem_key,
-                    profile=profile,
-                    workspace_root=str(safe_ws),
-                    permission_scope=scope,
-                    prompt=str(params["prompt"]),
-                    role=role,
-                    adapter=adapter,
-                )
+                self._schedule_turn(turn_req, role=role, adapter=adapter)
             return {
                 "job_id": attempt.attempt_id,
                 "attempt_id": attempt.attempt_id,
-                "assignment_id": assignment_id,
+                "assignment_id": attempt.assignment_id,
                 "status": attempt.status.value,
                 "created": created,
             }
@@ -770,7 +737,7 @@ class HubService:
         if method == "transfer_leadership":
             project_id = str(params["project_id"])
             run_id = str(params["run_id"])
-            proj, _ = self._require_project_and_run(
+            proj, authorized_run = self._require_project_and_run(
                 principal,
                 "transfer_leadership",
                 project_id,
@@ -779,6 +746,7 @@ class HubService:
                 provided_generation=params.get("leadership_generation"),
                 require_trusted=True,
             )
+            assert authorized_run is not None
             fut = asyncio.run_coroutine_threadsafe(
                 self._handover.transfer_leadership(
                     project_id=project_id,
@@ -793,6 +761,7 @@ class HubService:
                     test_results=tuple(params.get("test_results") or ()),
                     ack_attempt_id=params.get("ack_attempt_id"),
                     timeout_seconds=int(params.get("timeout_seconds", 90)),
+                    authorized_run=authorized_run,
                 ),
                 self._loop,
             )

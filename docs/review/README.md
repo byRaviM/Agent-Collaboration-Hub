@@ -1,9 +1,32 @@
 # Review the Agent Collaboration Hub fixes
 
-The follow-up integrates the fixes below on top of `b004f98`, the previously
-reviewed five-patch build plus its original review notes. Compare against
-`b004f98` for the new changes only, or against `35c1b12` for the entire review.
-Do not merge the individual patch branches into the combined result again.
+Compare against `15a7ce9` for the latest repairs only, `b004f98` for both
+follow-ups, or `35c1b12` for the entire change set. The combined branch
+already includes the fixes below; do not merge the worker branches again.
+
+## Merge-readiness repairs
+
+| Review area | The failure to rule out | What to check |
+| --- | --- | --- |
+| [Handover recovery](handover-ack.md) | A failed final SQLite write could leave the run paused after the lock cleared. | Retry a transfer once storage recovers. The interrupted key must not trigger a second ACK request. A fresh key can start a new transfer. A competing request authorized under the previous lead must not commit. |
+| [Dispatch admission](dispatch-handover-guard.md) | A request from the outgoing lead could pass an early check and create work after leadership changed. | Race a transfer with both consult and delegate. Reject stale work and invalid requests without leaving an assignment, attempt or consumed action ID. |
+| [Worker change scope](integration-gate.md) | A rename could hide the removal of a file outside the worker's allowed paths. | Check both paths for staged and committed renames. The scheduler must only integrate in-scope changes. |
+
+A second SQLite writer held a lock through both acceptance and rejection in
+separate runs with two Windows clients. Clearing the lock alone does not lift
+the pause. We tested both retry orders: the original key first, then a fresh
+one, and the reverse. Each led to just one committed decision. Delayed consult
+and delegate calls failed after transfer; the new lead could reuse the same
+action ID. Corrected requests also worked after submitting an empty, missing or
+null prompt. When two clients raced to transfer, only the first admitted
+handover committed, even when the other request omitted its generation.
+Jobs admitted before the pause may continue across it.
+
+In a disposable Git repository, one worker committed a rename while a sibling
+changed another file. The scheduler integrated only the sibling's change when
+the first worker lacked permission to remove the source. With both paths
+allowed, both edits were integrated. A verified result refers to the eligible
+changes, not all assigned tasks.
 
 ## Follow-up after the first review
 
@@ -30,18 +53,19 @@ not the follow-ups above. They differ because the fixes were cherry-picked.
 ## Combined verification
 
 In an isolated Windows worktree on Python 3.13, the original `b004f98` baseline
-passed 103 offline tests. The integrated follow-up passed **117 offline tests**
-and Ruff. These commands assume that the locked dependencies are cached:
+passed 103 offline tests. The first follow-up at `15a7ce9` passed 117.
+The current candidate passed **143 offline tests** and Ruff. The commands below
+assume the locked dependencies are cached:
 
 ```powershell
-git diff --stat b004f98..HEAD
+git diff --stat 15a7ce9..HEAD
 git diff --check 35c1b12..HEAD
 uv sync --offline --frozen
 uv run --offline --no-sync pytest -m "not live" --ignore=tests/live -q
 uv run --offline --no-sync ruff check .
 ```
 
-A separate offline check used two Windows clients on one run. The second
+The first follow-up also tested two Windows clients on one run. The second
 transfer was refused without lifting the first pause, a late acknowledgement
 failed, and replay after service restart did not add another decision.
 Both report formats showed an exit-7 check and a check that could not start,

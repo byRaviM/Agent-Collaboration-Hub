@@ -44,9 +44,29 @@ The scheduler submits completed, in-scope workers only. A verified integration
 is not proof that every assigned task succeeded. Inspect incomplete tasks and
 out-of-scope edits separately; the original checkout is not the integration tree.
 
+## Renames and file ownership
+
+A staged or committed rename previously surfaced only its destination. A worker
+allowed to write the destination could therefore remove a file it did not own
+and still appear eligible. Evidence now asks Git for both worktree status and
+the net committed diff from the base with rename detection disabled. A move
+counts as a deletion plus an addition. NUL-delimited records preserve spaces
+and Unicode names; leading spaces in ownership rules are significant too.
+
+The scheduler checks both paths. A worker that owns only the destination is
+flagged for review and excluded, while a worker that owns both paths remains
+eligible. This is an audit of the reported changes, not a filesystem sandbox or
+a record of every temporary edit. The lower-level merge operation still expects
+the caller to select eligible workers.
+
+The focused suite exercises unstaged, staged and committed moves, including a
+filename with a leading space. Scheduler tests use a real Git move in an
+isolated worker: destination-only ownership skips integration, while ownership
+of both names permits verification without changing the original checkout.
+
 ## Reproduce the focused check
 
-19 focused tests passed on Windows with Python 3.13. Run from the repository
+24 focused tests passed on Windows with Python 3.13. Run from the repository
 root in a fresh worktree with the locked dependencies cached:
 
 ```powershell
