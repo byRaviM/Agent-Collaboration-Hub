@@ -224,14 +224,20 @@ class HubStore:
         self._conn = sqlite3.connect(
             self._db_path,
             timeout=30.0,
-            isolation_level=None,
+            # _write_tx owns BEGIN/COMMIT explicitly. In legacy mode, even with
+            # isolation_level=None, executescript commits before running the SQL.
+            autocommit=True,
             check_same_thread=False,
         )
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA foreign_keys = ON")
-        self._conn.execute("PRAGMA busy_timeout = 5000")
-        self._conn.execute("PRAGMA journal_mode = WAL")
-        self._migrate()
+        try:
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            self._conn.execute("PRAGMA busy_timeout = 5000")
+            self._conn.execute("PRAGMA journal_mode = WAL")
+            self._migrate()
+        except BaseException:
+            self._conn.close()
+            raise
 
     def __enter__(self) -> HubStore:
         return self
@@ -259,28 +265,22 @@ class HubStore:
                     self._conn.execute("COMMIT")
 
     def _migrate(self) -> None:
-        migration_files = sorted(MIGRATIONS_DIR.glob("*.sql"))
-        with self._write_tx() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS schema_migrations (
-                    version TEXT PRIMARY KEY,
-                    applied_at TEXT NOT NULL
-                )
-                """
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version TEXT PRIMARY KEY,
+                applied_at TEXT NOT NULL
             )
-            applied = {
-                row["version"]
-                for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
-            }
-            for path in migration_files:
-                if path.name in applied:
+            """
+        )
+        for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+            with self._write_tx() as conn:
+                # Check under the write lock: another opener may have just applied it.
+                if conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = ?", (path.name,)
+                ).fetchone():
                     continue
-                sql = path.read_text(encoding="utf-8")
-                conn.executescript(sql)
-                # executescript commits implicitly; start transaction for recording migration
-                if not conn.in_transaction:
-                    conn.execute("BEGIN IMMEDIATE")
+                conn.executescript(path.read_text(encoding="utf-8"))
                 conn.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                     (path.name, _iso_now()),
