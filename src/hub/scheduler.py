@@ -438,10 +438,7 @@ class HubScheduler:
                     + ", ".join(integration.conflicting_files)
                 )
             elif integration.status == IntegrationStatus.TESTS_FAILED:
-                remaining_decisions.append(
-                    "Combined integration verification failed "
-                    f"(exit {integration.verify_exit_code})."
-                )
+                remaining_decisions.append(integration.notes)
             else:
                 evidence_notes.append(
                     f"Integration worktree ready for review at {integration.integration_worktree} "

@@ -145,6 +145,25 @@ def _run_git(
     return res
 
 
+def _run_check(command: Sequence[str], *, cwd: Path, timeout: int) -> tuple[int | None, str]:
+    """Record failed launches and timeouts without inventing a process exit code."""
+    try:
+        result = subprocess.run(
+            list(command),
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return None, f"Check timed out after {timeout} seconds."
+    except OSError as exc:
+        return None, f"Could not start check: {exc}"[:4000]
+    return result.returncode, (result.stdout + "\n" + result.stderr).strip()[:4000]
+
+
 def _rm_tree_readonly(path: Path) -> None:
     def _onexc(func, target, exc_info):
         os.chmod(target, stat.S_IWRITE)
@@ -299,24 +318,16 @@ class WorkspaceManager:
         test_output = ""
         if test_command:
             test_cmd_str = " ".join(test_command)
-            t_res = subprocess.run(
-                list(test_command),
-                cwd=str(wt),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=120,
-            )
-            test_exit = t_res.returncode
-            test_output = (t_res.stdout + "\n" + t_res.stderr).strip()[:4000]
+            test_exit, test_output = _run_check(test_command, cwd=wt, timeout=120)
 
         limitations: list[str] = []
         if out_of_scope:
             limitations.append(
                 f"Worker modified files outside allowed_paths: {', '.join(out_of_scope)}"
             )
-        if test_exit is not None and test_exit != 0:
+        if test_cmd_str is not None and test_exit is None:
+            limitations.append(test_output)
+        elif test_exit is not None and test_exit != 0:
             limitations.append(f"Worker test command failed with exit code {test_exit}")
 
         return WorkerEvidence(
@@ -343,7 +354,17 @@ class WorkspaceManager:
         worker_evidences: Sequence[WorkerEvidence],
         verify_command: Sequence[str] | None = None,
     ) -> IntegrationResult:
-        """Apply committed worker branches in a fresh integration worktree without touching user."""
+        """Combine only the recorded worker commits in an isolated worktree."""
+        commits: list[tuple[str, str]] = []
+        for ev in worker_evidences:
+            if not ev.committed:
+                continue
+            if not ev.commit_sha or not re.fullmatch(
+                r"[0-9a-f]{40}(?:[0-9a-f]{24})?", ev.commit_sha
+            ):
+                raise WorkspaceError(f"Missing or invalid commit SHA for {ev.task_name}")
+            commits.append((ev.branch_name, ev.commit_sha))
+
         root = Path(repo_root).resolve()
         run_slug = _slug(run_id)
         int_branch = f"hub/{run_slug}/integration"
@@ -356,10 +377,27 @@ class WorkspaceManager:
             check=True,
         )
 
-        merged: list[str] = []
+        # Gate the whole batch before the first merge. Keep the clean integration
+        # worktree available for review, but never let a combined check mask a red worker.
         for ev in worker_evidences:
-            if not ev.committed:
+            if ev.test_command is None and ev.test_exit_code is None:
                 continue
+            if ev.test_exit_code != 0:
+                reason = (
+                    f"exit {ev.test_exit_code}"
+                    if ev.test_exit_code is not None
+                    else "did not complete"
+                )
+                return IntegrationResult(
+                    status=IntegrationStatus.TESTS_FAILED,
+                    integration_worktree=int_wt,
+                    integration_branch=int_branch,
+                    merged_branches=(),
+                    notes=f"Worker check failed for {ev.task_name} ({reason}); no branches merged.",
+                )
+
+        merged: list[str] = []
+        for branch, sha in commits:
             merge_res = _run_git(
                 [
                     "-c",
@@ -369,7 +407,7 @@ class WorkspaceManager:
                     "merge",
                     "--no-ff",
                     "--no-edit",
-                    ev.branch_name,
+                    sha,
                 ],
                 cwd=int_wt,
                 check=False,
@@ -395,38 +433,34 @@ class WorkspaceManager:
                     merged_branches=tuple(merged),
                     conflicting_files=conflicts,
                     notes=(
-                        f"Merge conflict applying {ev.branch_name}: "
+                        f"Merge conflict applying {branch}: "
                         f"{merge_res.stderr.strip() or merge_res.stdout.strip()}"
                     ),
                 )
-            merged.append(ev.branch_name)
+            merged.append(branch)
 
         if verify_command:
             cmd_str = " ".join(verify_command)
-            v_res = subprocess.run(
-                list(verify_command),
-                cwd=str(int_wt),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=180,
-            )
-            out_txt = (v_res.stdout + "\n" + v_res.stderr).strip()[:4000]
-            status = (
-                IntegrationStatus.VERIFIED
-                if v_res.returncode == 0
-                else IntegrationStatus.TESTS_FAILED
-            )
+            exit_code, out_txt = _run_check(verify_command, cwd=int_wt, timeout=180)
+            if exit_code is None:
+                notes = "Combined integration verification did not complete."
+            elif exit_code != 0:
+                notes = f"Combined integration verification failed (exit {exit_code})."
+            else:
+                notes = "Integration worktree retained for review; user branch untouched."
             return IntegrationResult(
-                status=status,
+                status=(
+                    IntegrationStatus.VERIFIED
+                    if exit_code == 0
+                    else IntegrationStatus.TESTS_FAILED
+                ),
                 integration_worktree=int_wt,
                 integration_branch=int_branch,
                 merged_branches=tuple(merged),
                 verify_command=cmd_str,
-                verify_exit_code=v_res.returncode,
+                verify_exit_code=exit_code,
                 verify_output=out_txt,
-                notes="Integration worktree retained for review; user branch untouched.",
+                notes=notes,
             )
 
         return IntegrationResult(

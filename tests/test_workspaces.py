@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import subprocess
+import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -198,3 +200,116 @@ def test_flags_out_of_scope_edits_and_deliberate_merge_conflict(tmp_path: Path) 
     finally:
         mgr.remove_worktree(repo, wt_a.worktree_path)
         mgr.remove_worktree(repo, wt_b.worktree_path)
+
+
+@pytest.mark.parametrize("failure", ["exit", "launch", "timeout"])
+def test_failed_worker_blocks_entire_batch_before_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    repo = tmp_path / "repo"
+    base = _init_git_repo(repo)
+    mgr = WorkspaceManager(worktrees_root=tmp_path / "wts")
+    evidence = []
+    real_run = subprocess.run
+
+    def run(args, **kwargs):
+        if args == ["worker-timeout"]:
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    failure_cmd = {
+        "exit": [sys.executable, "-c", "raise SystemExit(7)"],
+        "launch": [str(tmp_path / "missing-check")],
+        "timeout": ["worker-timeout"],
+    }[failure]
+    for name in ("alpha", "beta"):
+        wt = mgr.create_worker_worktree(
+            repo_root=repo,
+            run_id="batch",
+            task_name=name,
+            base_commit=base,
+            allowed_paths=(f"{name}.py",),
+        )
+        (wt.worktree_path / f"{name}.py").write_text("CHANGED = True\n", encoding="utf-8")
+        evidence.append(
+            mgr.collect_worker_evidence(
+                wt, test_command=failure_cmd if name == "beta" else None
+            )
+        )
+    result = mgr.integrate_branches(
+        repo_root=repo,
+        run_id="batch",
+        base_commit=base,
+        worker_evidences=evidence,
+        verify_command=[sys.executable, "-c", "print('would pass')"],
+    )
+    assert result.status == IntegrationStatus.TESTS_FAILED
+    assert result.merged_branches == ()
+    assert result.verify_exit_code is None and result.verify_command is None
+    assert "beta" in result.notes
+    assert evidence[1].limitations
+    if failure == "exit":
+        assert evidence[1].test_exit_code == 7
+    else:
+        assert evidence[1].test_exit_code is None
+        assert evidence[1].test_output
+    assert mgr.verify_git_project(result.integration_worktree) == base
+    assert mgr.verify_git_project(repo) == base
+
+
+def test_integration_uses_tested_commit_even_when_worker_branch_advances(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    base = _init_git_repo(repo)
+    mgr = WorkspaceManager(worktrees_root=tmp_path / "wts")
+    wt = mgr.create_worker_worktree(
+        repo_root=repo,
+        run_id="pin",
+        task_name="alpha",
+        base_commit=base,
+        allowed_paths=("alpha.py",),
+    )
+    target = wt.worktree_path / "alpha.py"
+    target.write_text("VALUE = 42\n", encoding="utf-8")
+    check = [sys.executable, "-B", "-c", "from alpha import VALUE; assert VALUE == 42"]
+    tested = mgr.collect_worker_evidence(wt, test_command=check)
+    assert tested.test_exit_code == 0
+    target.write_text("VALUE = 99\n", encoding="utf-8")
+    later = mgr.collect_worker_evidence(wt)
+    assert later.commit_sha != tested.commit_sha
+    for invalid_sha in (None, wt.branch_name):
+        with pytest.raises(WorkspaceError, match="commit SHA"):
+            mgr.integrate_branches(
+                repo_root=repo,
+                run_id="pin",
+                base_commit=base,
+                worker_evidences=[replace(tested, commit_sha=invalid_sha)],
+            )
+    result = mgr.integrate_branches(
+        repo_root=repo,
+        run_id="pin",
+        base_commit=base,
+        worker_evidences=[tested],
+        verify_command=check,
+    )
+    assert result.status == IntegrationStatus.VERIFIED
+    assert result.merged_branches == (wt.branch_name,)
+    assert (result.integration_worktree / "alpha.py").read_text(encoding="utf-8") == "VALUE = 42\n"
+    assert target.read_text(encoding="utf-8") == "VALUE = 99\n"
+    assert mgr.verify_git_project(repo) == base
+
+
+def test_unlaunchable_combined_check_is_not_verified(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    base = _init_git_repo(repo)
+    mgr = WorkspaceManager(worktrees_root=tmp_path / "wts")
+    result = mgr.integrate_branches(
+        repo_root=repo,
+        run_id="bad-check",
+        base_commit=base,
+        worker_evidences=[],
+        verify_command=[str(tmp_path / "missing-check")],
+    )
+    assert result.status == IntegrationStatus.TESTS_FAILED
+    assert result.verify_command and result.verify_exit_code is None
+    assert result.verify_output
