@@ -15,6 +15,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
+from hub import privacy
 from hub.adapters.base import AgentAdapter
 from hub.config import ConfigError, ProfileRegistry
 from hub.contracts import (
@@ -905,7 +906,7 @@ class HubService:
             if latest is not None:
                 out["consolidated_report"] = latest.to_dict()
                 out["markdown"] = render_report_markdown(latest)
-            return out
+            return dict(privacy.redact_structure(out))
 
         if method == "mint_worker_token":
             project_id = str(params["project_id"])
