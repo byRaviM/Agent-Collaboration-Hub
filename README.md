@@ -34,3 +34,7 @@ See the [Phase 0 evidence and test conditions](docs/compatibility.md) before ins
 
 The original planning estimate was 6.5–14 developer days for one developer. Re-estimate after Phase 0. No deadline or cost commitment was made.
 
+
+## Licence
+
+[MIT](LICENSE)
